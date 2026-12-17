@@ -489,3 +489,34 @@ table.data-table tbody tr:hover {
     padding: 14px 12px 28px;
   }
 }
+
+@media (max-width: 640px) {
+  .topbar {
+    height: auto;
+    padding: 8px 0 6px;
+  }
+  .topbar-inner {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+  .brand-mark {
+    font-size: 14.5px;
+  }
+  .nav-links {
+    order: 3;
+    width: 100%;
+    overflow-x: auto;
+    gap: 2px;
+    padding-top: 4px;
+    border-top: 1px solid var(--bg-subtle);
+  }
+  .nav-item {
+    padding: 5px 9px;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .user-bar {
+    gap: 8px;
+    font-size: 12.5px;
+  }
+}

@@ -1,75 +1,95 @@
-# 校园自习座位智能预约系统（轨道 B：AI 辅助开发）
+# 校园自习空间资源调度与信用治理系统（轨道 B：AI 辅助开发）
 
 - **课程名称**：《智能系统开发》期末大作业
-- **学生姓名**：代万民
-- **学号**：`241411040113`
-- **专业班级**：人工智能 · 24智能本04
-- **申报模式**：轨道 B（AI 辅助开发）
+- **学生姓名 / 学号**：代万民 / `241411040113`
+- **学院与班级**：计算机与人工智能学院 · 人工智能 24智能本04
+- **申报开发轨道**：轨道 B（AI 辅助开发）
 
-## 一、系统简介与核心亮点
+## 一、项目定位与差异化设计
 
-本系统针对高校图书馆自习室存在的“书包占座、空位信息不透明、预约爽约、座位设施偏好差异大、管理端缺乏量化依据”五大痛点，构建了一套前后端分离、数据全链路打通的校园自习座位智能预约系统。
+区别于常规“图书/学生基础信息增删改查管理系统”，本项目聚焦高校图书馆高峰期**公共自习空间资源紧缺、占座空置与冷热楼层负荷失衡**三大现实治理难题，围绕**并发座位调度、分时负荷预测与错峰分流、多维邻域差异化推荐、周期学习排程、信用分级限权闭环**构建完整系统：
 
-### 核心业务与工程特性
-1. **完整预约状态机与定时闭环**：覆盖 `PENDING_CHECKIN（待签到）→ IN_USE（使用中）→ TEMP_LEAVE（暂离）→ COMPLETED（已完成）` 及 `CANCELLED / NO_SHOW_VIOLATION / LEAVE_TIMEOUT_VIOLATION` 全状态流转；后台 `@Scheduled` 每 30 秒自动扫描释放未签到超时与暂离超时座位，并触发信用扣分与候补队列递补。
-2. **三重并发防超订机制**：在 `ReservationService` 中采用「应用层 `seatId` 公平分段锁（位于事务边界外）+ `TransactionTemplate` 编程式事务 + InnoDB 行级锁 `SELECT ... FOR UPDATE` + 座位 `version` 乐观锁」实现严格零超订，已通过 6 线程并发抢同一座位的 JUnit 集成测试（`success=1, rejected=5`）。
-3. **信用分体系与满座候补补位**：信用分低于 75 分自动触发限权（仅可提前 1 天、单次最长 2 小时），支持违约申诉与管理员一键审核返分；满座可加入候补队列，座位释放后按时间顺序自动匹配并下发限时确认 Offer。
-4. **接口级 RBAC 权限控制**：自实现 HS256 JWT + 自定义 `@RequireRole` 注解与 `AuthInterceptor` 拦截器，严格区分 `STUDENT / ADMIN / SUPER_ADMIN` 三级权限。
-
-### 深度融入业务流程的智能特性
-1. **个性化可解释座位推荐**：统计学生近 60 天真实预约历史（常去自习室、靠窗占比、电源占比、台灯占比）结合显式筛选与实时空座池多维加权打分，输出匹配分与中文可解释推荐理由。
-2. **空位与拥挤度预测**：基于近 28 天真实历史预约按「同星期加权 + 平日/周末加权 + 时间衰减」移动平均建模，输出当日 08:00–22:00 分时段预测占用率曲线、7×4 周内热力矩阵与高峰预警建议。
-3. **自然语言智能找座（双引擎）**：支持配置任意 OpenAI 兼容大模型 API（环境变量 `LLM_API_KEY` / `LLM_BASE_URL` / `LLM_MODEL`），未配置 Key 或离线环境下自动无缝降级至本地中文槽位语义解析器；大模型/语义引擎仅负责提取结构化 JSON 槽位，查座与下单全部走后端真实座池，杜绝编造座位。
-4. **异常占座识别与智能周报**：自动扫描近 30 天爽约率、暂离超时频次与临近取消行为生成风险评分与证据链，并支持基于真实运营指标一键生成管理分析周报。
+1. **事务外分段锁 + 行锁 + 乐观锁防超订架构**：在 `ReservationService` 中采用「`seatId` 公平互斥锁（包裹在事务边界外）+ `TransactionTemplate` 编程式事务 + InnoDB `SELECT ... FOR UPDATE` + `seat.version` 乐观锁」，通过 12 线程 `CyclicBarrier` 同毫秒抢座集成测试（`threads=12, success=1, rejected=11, dbActiveOverlap=1`，实录见 `docs/concurrency_test_12threads.txt`）。
+2. **Holt 季节-趋势负荷预测与嵌入式错峰引导闭环**：基于近 28 天真实预约序列进行周季节分解与双参数指数平滑（含波动置信区间带），并在空间调度台直接检测高负荷时段，主动给出可一键切换的跨室分流或错峰时段方案。
+3. **空间微环境 + 熟座记忆的差异化推荐**：综合个人历史复选熟座、同排左右邻座实时空闲度、远离主过道安静度与跨室余座率，按互补归因视角输出差异化推荐依据（`常坐熟座`、`邻座全空 · 低干扰`、`错峰宽松备选`），杜绝模板复读与同质化虚高打分。
+4. **自然语言选座与多日周期学习排程（双引擎静默无缝切换）**：支持接入 DeepSeek / OpenAI 兼容大模型 API（环境变量 `LLM_API_KEY` 或总管理员后台内存热配置），未配置或离线环境下静默无缝走本地中文语义槽位解析；支持一次性规划未来 2–3 天低负荷错峰自习排程并一键批量锁座，所有候选座位 100% 来自后端真实可用座池。
+5. **信用分级限权与满座候补自动递补**：30 秒级 `@Scheduled` 定时巡检自动释放超时未签到（15 分钟）与暂离超限（30 分钟）座位，扣减信用分并按序自动匹配满座候补队列；信用分低于 75 分自动触发限权（仅提前 1 天、单次最长 2 小时），配套学生申诉与馆员审核返分闭环。
 
 ## 二、技术架构
 
-| 层级 | 技术选型 | 版本 |
+| 层级 | 技术选型 | 实测版本 |
 | :--- | :--- | :--- |
-| 后端框架 | Spring Boot + Spring MVC + MyBatis | Spring Boot 2.7.18 / MyBatis 2.3.1 |
-| 运行环境 | JDK + Maven | JDK 1.8.0_492 / Maven 3.9.9 |
-| 数据库 | MySQL（InnoDB / utf8mb4） | MySQL 8.4.0 |
-| 前端框架 | Vue 3 + Vite + Vue Router | Vue 3.5.12 / Vite 5.4.10 / Node v24.15.0 |
-| 可视化与工具 | ECharts + Lucide 线性图标 + QRCode | ECharts 5.5.1 / lucide-vue-next 0.460 |
+| 后端核心框架 | Spring Boot + Spring MVC + MyBatis | Spring Boot 2.7.18 / MyBatis 2.3.1 |
+| 运行与构建工具 | JDK + Maven | Temurin JDK 1.8.0_492 / Maven 3.9.9 |
+| 关系型数据库 | MySQL（InnoDB / utf8mb4） | MySQL 8.4.0 |
+| 前端框架与工程化 | Vue 3 + Vite + Vue Router | Vue 3.5.12 / Vite 5.4.10 / Node v24.15.0 |
+| 图表与交互组件 | ECharts + Lucide 线性图标 + QRCode | ECharts 5.5.1 / lucide-vue-next 0.460 |
 
-## 三、快速部署与启动
+## 三、核心 RESTful 接口清单
 
-### 1. 初始化数据库
-在本地 MySQL 8.x 中依次执行建表与初始化脚本（种子日期基于 `CURDATE()` 动态偏移，任意时间导入均可完整演示）：
+后端统一返回结构 `{ "code": 200, "msg": "ok", "data": ... }`，鉴权采用 `Authorization: Bearer <JWT>` 配合 `@RequireRole` 拦截器：
 
+| 模块 | 方法 | 接口路径 | 权限要求 | 功能说明 |
+| :--- | :--- | :--- | :--- | :--- |
+| 认证与规则 | `POST` | `/api/auth/login` | 公开 | 学号/教工号登录，签发 HS256 JWT |
+| 认证与规则 | `POST` | `/api/auth/register` | 公开 | 新学生注册并初始化 100 信用分 |
+| 认证与规则 | `GET` | `/api/auth/me` | 登录用户 | 获取当前脱敏身份与实时信用分 |
+| 认证与规则 | `PUT` | `/api/auth/preferences` | 登录用户 | 更新个人冷启动偏好标签 |
+| 认证与规则 | `GET` | `/api/auth/rules` | 公开 | 查询当前生效的签到/暂离/限权阈值 |
+| 空间与平面图 | `GET` | `/api/rooms` | 公开 | 查询 1–4 层自习室指定时段实时余座与占用率 |
+| 空间与平面图 | `GET` | `/api/rooms/{roomId}/seats` | 公开/登录 | 获取自习室 2D 平面座位矩阵及单座全日占用时间轴 |
+| 空间与平面图 | `PUT` | `/api/rooms/seats/{seatId}/status` | `ADMIN`+ | 座位乐观锁检修封座 / 恢复开放 |
+| 预约状态机 | `POST` | `/api/reservations` | 登录用户 | 防超订锁定座位（含信用分级限权与冲突校验） |
+| 预约状态机 | `GET` | `/api/reservations/my` | 登录用户 | 查询本人预约列表（支持按状态过滤） |
+| 预约状态机 | `POST` | `/api/reservations/{id}/checkin` | 登录用户 | 预约单扫码签到（`PENDING_CHECKIN → IN_USE`） |
+| 预约状态机 | `POST` | `/api/reservations/checkin-by-qr` | 登录用户 | 移动端凭桌贴二维码一键完成签到或暂离返座 |
+| 预约状态机 | `POST` | `/api/reservations/{id}/temp-leave` | 登录用户 | 在座登记暂离并计算保留截止时间 |
+| 预约状态机 | `POST` | `/api/reservations/{id}/return` | 登录用户 | 暂离返座恢复使用 |
+| 预约状态机 | `POST` | `/api/reservations/{id}/extend` | 登录用户 | 在座无冲突续约延长 |
+| 预约状态机 | `POST` | `/api/reservations/{id}/checkout` | 登录用户 | 主动签退释放座位、结算守约加分并触发候补递补 |
+| 预约状态机 | `POST` | `/api/reservations/{id}/cancel` | 登录用户 | 取消待签到预约（管理员可强制释放异常占座） |
+| 信用与申诉 | `GET` | `/api/credit/summary` | 登录用户 | 查询个人信用分、限权状态、预约额度与变动流水 |
+| 信用与申诉 | `POST` | `/api/credit/appeals` | 登录用户 | 对违约记录提交客观原因申诉 |
+| 信用与申诉 | `POST` | `/api/credit/appeals/{id}/review` | `ADMIN`+ | 管理员审核申诉（通过时自动返还信用分并记流水） |
+| 满座候补 | `POST` | `/api/waitlist` | 登录用户 | 加入满座候补队列 |
+| 满座候补 | `POST` | `/api/waitlist/{id}/confirm` | 登录用户 | 限时确认候补递补名额并转为正式预约 |
+| 智能调度层 | `GET` | `/api/smart/recommend` | 公开/登录 | 多维邻域与熟座差异化推荐空位 |
+| 智能调度层 | `GET` | `/api/smart/forecast` | 公开 | Holt 季节-趋势逐小时占用率预测（含波动带与周热力表） |
+| 智能调度层 | `GET` | `/api/smart/peak-shift` | 公开/登录 | 检测所选时段拥挤度并生成跨室/改时错峰调度方案 |
+| 智能调度层 | `POST` | `/api/smart/nlp-book` | 登录用户 | 自然语言选座与多日周期自习排程解析匹配 |
+| 智能调度层 | `POST` | `/api/smart/study-plan/apply` | 登录用户 | 一键批量锁定多日错峰学习排程 |
+| 治理与统计 | `GET` | `/api/smart/analytics` | `ADMIN`+ | 近 30 日各室吞吐、学时、违约趋势、高频座位与异常名单 |
+| 治理与统计 | `POST` | `/api/smart/weekly-report` | `ADMIN`+ | 生成结构化治理指标与三段式周报（含 Markdown 导出源） |
+| 治理与统计 | `PUT` | `/api/admin/rules/{key}` | `SUPER_ADMIN` | 在线热更新系统调度与信用治理规则阈值 |
+| 治理与统计 | `PUT` | `/api/smart/llm-config` | `SUPER_ADMIN` | 运行时配置 DeepSeek / OpenAI 兼容 API 参数 |
+
+## 四、环境配置与本地启动
+
+### 1. 导入数据库（日期基于 `CURDATE()` 动态偏移，任意时间导入均可完整演示）
 ```bash
 mysql -uroot -proot --default-character-set=utf8mb4 < sql/schema.sql
 mysql -uroot -proot --default-character-set=utf8mb4 < sql/seed_data.sql
 ```
 
-如本地 MySQL 密码不是 `root`，修改 `backend/src/main/resources/application.yml` 中的 `spring.datasource.password`（或设置环境变量 `DB_PASSWORD`）。
+### 2. 配置环境变量（可选，未设置时默认启用 `dev` 本地开发 Profile）
+参考根目录 `.env.example`，可通过环境变量覆盖 `DB_USERNAME`、`DB_PASSWORD`、`JWT_SECRET`、`LLM_API_KEY`（或 `DEEPSEEK_API_KEY`）。
 
-### 2. 启动后端（默认端口 8088）
+### 3. 启动后端（端口 8088）与运行 12 线程并发压测
 ```bash
 cd backend
+mvn test            # 运行 12 线程同毫秒抢座防超订测试
 mvn spring-boot:run
 ```
 
-运行 6 线程并发防超订测试：
-```bash
-cd backend
-mvn test
-```
-
-### 3. 启动前端（默认端口 5173）
+### 4. 启动前端（端口 5173）
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
 
-浏览器访问 `http://127.0.0.1:5173`。
-
-## 四、预设演示账号
-
-| 角色 | 账号 | 密码 | 说明 |
-| :--- | :--- | :--- | :--- |
-| 学生（正常信用） | `241411040113` | `123456` | 代万民，初始信用 96 分，历史偏好三楼靠窗带电源 |
-| 学生（低信用限权） | `241411040119` | `123456` | 周清晏，信用 68 分，演示低信用限权与异常预警 |
-| 楼层馆员 | `admin01` | `admin123` | 张馆员，可查看数据大屏、审申诉、维护封座、发公告 |
-| 系统总管理员 | `superadmin` | `admin123` | 李主任，拥有全部权限及在线修改系统规则参数权限 |
+访问 `http://127.0.0.1:5173`。演示账号：
+- 正常信用学生：`241411040113` / `123456`（代万民，信用 96）
+- 低信用受限学生：`241411040119` / `123456`（周清晏，信用 68）
+- 楼层馆员：`admin01` / `admin123`
+- 系统总管：`superadmin` / `admin123`
