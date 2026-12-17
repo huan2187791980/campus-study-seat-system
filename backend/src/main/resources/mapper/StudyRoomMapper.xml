@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.campus.seat.mapper.StudyRoomMapper">
+
+    <select id="findAll" resultType="com.campus.seat.entity.StudyRoom">
+        SELECT * FROM study_room
+        <where>
+            <if test="onlyOpen != null and onlyOpen">
+                AND status = 1
+            </if>
+        </where>
+        ORDER BY floor ASC, room_code ASC
+    </select>
+
+    <select id="findById" resultType="com.campus.seat.entity.StudyRoom">
+        SELECT * FROM study_room WHERE id = #{id}
+    </select>
+
+    <select id="findByRoomCode" resultType="com.campus.seat.entity.StudyRoom">
+        SELECT * FROM study_room WHERE room_code = #{roomCode}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO study_room (room_code, room_name, building, floor, room_type, open_time, close_time, grid_rows, grid_cols, capacity, description, status)
+        VALUES (#{roomCode}, #{roomName}, #{building}, #{floor}, #{roomType}, #{openTime}, #{closeTime}, #{gridRows}, #{gridCols}, #{capacity}, #{description}, #{status})
+    </insert>
+
+    <update id="update">
+        UPDATE study_room
+        SET room_name = #{roomName},
+            building = #{building},
+            floor = #{floor},
+            room_type = #{roomType},
+            open_time = #{openTime},
+            close_time = #{closeTime},
+            description = #{description},
+            status = #{status}
+        WHERE id = #{id}
+    </update>
+
+    <update id="updateStatus">
+        UPDATE study_room SET status = #{status} WHERE id = #{id}
+    </update>
+</mapper>

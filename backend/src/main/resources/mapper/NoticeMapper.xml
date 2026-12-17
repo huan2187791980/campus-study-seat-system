@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.campus.seat.mapper.NoticeMapper">
+    <select id="findAll" resultType="com.campus.seat.entity.Notice">
+        SELECT n.*, u.real_name AS publisher_name
+        FROM notice n
+        LEFT JOIN sys_user u ON n.publisher_id = u.id
+        ORDER BY n.pinned DESC, n.created_at DESC
+        <if test="limit != null and limit > 0">
+            LIMIT #{limit}
+        </if>
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO notice (title, content, notice_type, pinned, publisher_id)
+        VALUES (#{title}, #{content}, #{noticeType}, #{pinned}, #{publisherId})
+    </insert>
+
+    <delete id="deleteById">
+        DELETE FROM notice WHERE id = #{id}
+    </delete>
+</mapper>

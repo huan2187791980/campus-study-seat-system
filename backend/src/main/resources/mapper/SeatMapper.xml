@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.campus.seat.mapper.SeatMapper">
+
+    <select id="findByRoomId" resultType="com.campus.seat.entity.Seat">
+        SELECT * FROM seat WHERE room_id = #{roomId} ORDER BY row_idx ASC, col_idx ASC
+    </select>
+
+    <select id="findAllAvailable" resultType="com.campus.seat.entity.Seat">
+        SELECT s.* FROM seat s
+        INNER JOIN study_room r ON s.room_id = r.id
+        WHERE s.status = 'AVAILABLE' AND r.status = 1
+        ORDER BY r.floor ASC, s.row_idx ASC, s.col_idx ASC
+    </select>
+
+    <select id="findById" resultType="com.campus.seat.entity.Seat">
+        SELECT * FROM seat WHERE id = #{id}
+    </select>
+
+    <select id="findByIdForUpdate" resultType="com.campus.seat.entity.Seat">
+        SELECT * FROM seat WHERE id = #{id} FOR UPDATE
+    </select>
+
+    <select id="findByQrToken" resultType="com.campus.seat.entity.Seat">
+        SELECT * FROM seat WHERE qr_token = #{qrToken}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO seat (room_id, seat_no, row_idx, col_idx, has_window, has_power, has_lamp, zone_label, qr_token, status, version)
+        VALUES (#{roomId}, #{seatNo}, #{rowIdx}, #{colIdx}, #{hasWindow}, #{hasPower}, #{hasLamp}, #{zoneLabel}, #{qrToken}, #{status}, 0)
+    </insert>
+
+    <update id="update">
+        UPDATE seat
+        SET has_window = #{hasWindow},
+            has_power = #{hasPower},
+            has_lamp = #{hasLamp},
+            zone_label = #{zoneLabel},
+            status = #{status},
+            version = version + 1
+        WHERE id = #{id}
+    </update>
+
+    <update id="updateStatusWithVersion">
+        UPDATE seat
+        SET status = #{status}, version = version + 1
+        WHERE id = #{id} AND version = #{version}
+    </update>
+
+    <update id="bumpVersion">
+        UPDATE seat
+        SET version = version + 1
+        WHERE id = #{id} AND version = #{version}
+    </update>
+</mapper>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.campus.seat.mapper.OperationLogMapper">
+    <select id="findRecent" resultType="com.campus.seat.entity.OperationLog">
+        SELECT * FROM operation_log
+        ORDER BY created_at DESC, id DESC
+        <if test="limit != null and limit > 0">
+            LIMIT #{limit}
+        </if>
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO operation_log (user_id, operator_name, action, target_type, target_id, detail)
+        VALUES (#{userId}, #{operatorName}, #{action}, #{targetType}, #{targetId}, #{detail})
+    </insert>
+</mapper>

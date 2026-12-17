@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.campus.seat.mapper.WaitlistMapper">
+    <sql id="SelectWaitJoined">
+        SELECT w.*,
+               rm.room_name AS room_name,
+               ts.seat_no AS target_seat_no,
+               os.seat_no AS offered_seat_no
+        FROM waitlist w
+        INNER JOIN study_room rm ON w.room_id = rm.id
+        LEFT JOIN seat ts ON w.seat_id = ts.id
+        LEFT JOIN seat os ON w.offered_seat_id = os.id
+    </sql>
+
+    <select id="findById" resultType="com.campus.seat.entity.Waitlist">
+        <include refid="SelectWaitJoined"/>
+        WHERE w.id = #{id}
+    </select>
+
+    <select id="findByUserId" resultType="com.campus.seat.entity.Waitlist">
+        <include refid="SelectWaitJoined"/>
+        WHERE w.user_id = #{userId}
+        ORDER BY w.created_at DESC
+    </select>
+
+    <select id="findWaitingCandidates" resultType="com.campus.seat.entity.Waitlist">
+        <include refid="SelectWaitJoined"/>
+        WHERE w.room_id = #{roomId}
+          AND w.reserve_date = #{reserveDate}
+          AND w.status = 'WAITING'
+        ORDER BY w.created_at ASC
+    </select>
+
+    <select id="findExpiredOffers" resultType="com.campus.seat.entity.Waitlist">
+        SELECT * FROM waitlist
+        WHERE status = 'OFFERED'
+          AND offer_deadline &lt;= #{now}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO waitlist (user_id, room_id, seat_id, reserve_date, start_time, end_time, prefer_window, prefer_power, status)
+        VALUES (#{userId}, #{roomId}, #{seatId}, #{reserveDate}, #{startTime}, #{endTime}, #{preferWindow}, #{preferPower}, #{status})
+    </insert>
+
+    <update id="updateStatus">
+        UPDATE waitlist
+        SET status = #{status},
+            offered_seat_id = #{offeredSeatId},
+            offer_deadline = #{offerDeadline}
+        WHERE id = #{id}
+    </update>
+</mapper>

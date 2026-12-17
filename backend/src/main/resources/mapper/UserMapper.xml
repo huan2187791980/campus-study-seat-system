@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.campus.seat.mapper.UserMapper">
+
+    <select id="findById" resultType="com.campus.seat.entity.User">
+        SELECT * FROM sys_user WHERE id = #{id}
+    </select>
+
+    <select id="findByStudentNo" resultType="com.campus.seat.entity.User">
+        SELECT * FROM sys_user WHERE student_no = #{studentNo}
+    </select>
+
+    <select id="findAll" resultType="com.campus.seat.entity.User">
+        SELECT * FROM sys_user
+        <where>
+            <if test="role != null and role != ''">
+                AND role = #{role}
+            </if>
+            <if test="keyword != null and keyword != ''">
+                AND (student_no LIKE CONCAT('%', #{keyword}, '%')
+                     OR real_name LIKE CONCAT('%', #{keyword}, '%')
+                     OR college LIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+        </where>
+        ORDER BY id ASC
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO sys_user (student_no, password_hash, real_name, college, major_class, phone, role, credit_score, status, prefer_tags)
+        VALUES (#{studentNo}, #{passwordHash}, #{realName}, #{college}, #{majorClass}, #{phone}, #{role}, #{creditScore}, #{status}, #{preferTags})
+    </insert>
+
+    <update id="updateCreditScore">
+        UPDATE sys_user SET credit_score = #{creditScore} WHERE id = #{id}
+    </update>
+
+    <update id="updateStatus">
+        UPDATE sys_user SET status = #{status} WHERE id = #{id}
+    </update>
+
+    <update id="updatePreferTags">
+        UPDATE sys_user SET prefer_tags = #{preferTags} WHERE id = #{id}
+    </update>
+</mapper>
