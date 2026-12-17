@@ -1,0 +1,9 @@
+# 本地开发演示回退配置（生产部署请设置环境变量并指定 --spring.profiles.active=prod）
+spring:
+  datasource:
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:root}
+
+app:
+  jwt:
+    secret: ${JWT_SECRET:DevOnlyLocalHmacKey_OverrideViaEnvInProduction_2026}

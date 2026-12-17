@@ -1,14 +1,16 @@
 server:
-  port: 8088
+  port: ${SERVER_PORT:8088}
 
 spring:
   application:
-    name: campus-study-seat-system
+    name: campus-seat-scheduling-system
+  profiles:
+    default: dev
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://127.0.0.1:3306/campus_study_seat?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
-    username: ${DB_USERNAME:root}
-    password: ${DB_PASSWORD:root}
+    url: jdbc:mysql://${DB_HOST:127.0.0.1}:${DB_PORT:3306}/${DB_NAME:campus_study_seat}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
   jackson:
     date-format: yyyy-MM-dd HH:mm:ss
     time-zone: Asia/Shanghai
@@ -21,13 +23,12 @@ mybatis:
 
 app:
   jwt:
-    secret: ${JWT_SECRET:CampusStudySeatSystemJwtSecretKey2026ForSign}
-    expire-hours: 48
+    secret: ${JWT_SECRET}
+    expire-hours: ${JWT_EXPIRE_HOURS:48}
   llm:
-    # 可选接入任意 OpenAI 兼容大模型（如 DeepSeek / Qwen / OpenAI），未配置 Key 时自动降级至本地中文结构化意图解析引擎
     enabled: ${LLM_ENABLED:true}
     base-url: ${LLM_BASE_URL:https://api.deepseek.com/v1}
-    api-key: ${LLM_API_KEY:}
+    api-key: ${LLM_API_KEY:${DEEPSEEK_API_KEY:}}
     model: ${LLM_MODEL:deepseek-chat}
     timeout-ms: 12000
 

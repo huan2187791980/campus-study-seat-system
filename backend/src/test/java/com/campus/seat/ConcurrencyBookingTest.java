@@ -1,16 +1,25 @@
 package com.campus.seat;
 
+import com.campus.seat.common.PasswordUtil;
 import com.campus.seat.entity.Reservation;
+import com.campus.seat.entity.User;
 import com.campus.seat.mapper.ReservationMapper;
+import com.campus.seat.mapper.UserMapper;
 import com.campus.seat.service.ReservationService;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -24,69 +33,139 @@ public class ConcurrencyBookingTest {
     @Autowired
     private ReservationMapper reservationMapper;
 
+    @Autowired
+    private UserMapper userMapper;
+
     /**
-     * 模拟 6 名学生并发抢同一张座位同一时段，验证“分段锁 + 行级锁 + 乐观锁”严格保证仅 1 人成功、0 超订
+     * 12 线程同毫秒并发抢占同一座位同一时段压测：
+     * 验证「事务外分段公平锁 + TransactionTemplate + InnoDB FOR UPDATE 行锁 + 乐观锁 version」严格实现 1 成功 / 11 拦截 / 0 超订
      */
     @Test
-    public void testConcurrentGrabSameSeatShouldOnlyAllowOne() throws Exception {
-        Long targetSeatId = 2L; // 101-A02
-        LocalDate targetDate = LocalDate.now().plusDays(1);
-        LocalTime start = LocalTime.of(9, 0);
-        LocalTime end = LocalTime.of(11, 0);
+    public void testTwelveThreadsConcurrentGrabSameSeat() throws Exception {
+        final int threads = 12;
+        final Long targetSeatId = 2L; // 101-A02
+        final LocalDate targetDate = LocalDate.now().plusDays(1);
+        final LocalTime start = LocalTime.of(9, 0);
+        final LocalTime end = LocalTime.of(11, 0);
 
-        // 清理可能残留的同日测试单
+        // 确保存在 12 个正常信用学生账号参与并发竞争
+        List<Long> participantIds = ensureStudentPool(threads);
+
+        // 清理目标座位同日同时段可能残留的测试预约
         for (Reservation r : reservationMapper.findActiveBySeatAndDate(targetSeatId, targetDate)) {
-            if (r.getStartTime().equals(start)) {
+            if (r.getStartTime().isBefore(end) && r.getEndTime().isAfter(start)) {
                 reservationService.cancelReservation(r.getUserId(), r.getId(), true);
             }
         }
 
-        int threads = 6;
-        Long[] userIds = {1L, 2L, 3L, 4L, 5L, 6L};
         ExecutorService pool = Executors.newFixedThreadPool(threads);
-        CountDownLatch ready = new CountDownLatch(threads);
-        CountDownLatch fire = new CountDownLatch(1);
+        CyclicBarrier barrier = new CyclicBarrier(threads);
         AtomicInteger successCount = new AtomicInteger(0);
         AtomicInteger rejectedCount = new AtomicInteger(0);
         List<Reservation> createdList = new CopyOnWriteArrayList<Reservation>();
+        List<String> traceLines = Collections.synchronizedList(new ArrayList<String>());
 
+        long t0 = System.nanoTime();
         List<Future<?>> futures = new ArrayList<Future<?>>();
         for (int i = 0; i < threads; i++) {
-            final Long uid = userIds[i];
+            final int workerIdx = i + 1;
+            final Long uid = participantIds.get(i);
             futures.add(pool.submit(new Runnable() {
                 @Override
                 public void run() {
-                    ready.countDown();
                     try {
-                        fire.await();
-                        Reservation r = reservationService.createReservation(
-                                uid, targetSeatId, targetDate, start, end, "MANUAL", "并发防超订压测");
-                        createdList.add(r);
-                        successCount.incrementAndGet();
-                    } catch (Exception ex) {
+                        barrier.await(10, TimeUnit.SECONDS);
+                        long enterMs = (System.nanoTime() - t0) / 1_000_000L;
+                        try {
+                            Reservation r = reservationService.createReservation(
+                                    uid, targetSeatId, targetDate, start, end, "MANUAL", "12线程并发防超订测试");
+                            long doneMs = (System.nanoTime() - t0) / 1_000_000L;
+                            createdList.add(r);
+                            successCount.incrementAndGet();
+                            traceLines.add(String.format("Worker-%02d (userId=%d) | +%dms -> +%dms | SUCCESS | reservationNo=%s",
+                                    workerIdx, uid, enterMs, doneMs, r.getReservationNo()));
+                        } catch (Exception bizEx) {
+                            long doneMs = (System.nanoTime() - t0) / 1_000_000L;
+                            rejectedCount.incrementAndGet();
+                            traceLines.add(String.format("Worker-%02d (userId=%d) | +%dms -> +%dms | REJECTED | %s",
+                                    workerIdx, uid, enterMs, doneMs, bizEx.getMessage()));
+                        }
+                    } catch (Exception e) {
                         rejectedCount.incrementAndGet();
                     }
                 }
             }));
         }
 
-        ready.await();
-        fire.countDown();
         for (Future<?> f : futures) {
-            f.get(15, TimeUnit.SECONDS);
+            f.get(20, TimeUnit.SECONDS);
         }
         pool.shutdown();
 
-        System.out.println("[ConcurrencyTest] threads=" + threads
-                + ", success=" + successCount.get()
-                + ", rejected=" + rejectedCount.get());
+        int dbActiveOverlap = reservationMapper.countSeatOverlap(targetSeatId, targetDate, start, end, null);
 
-        // 清理测试产生的数据
+        Collections.sort(traceLines);
+        StringBuilder report = new StringBuilder();
+        report.append("=== 12-Thread Concurrency Anti-Overbooking Test Report ===\n");
+        report.append("ExecutedAt : ").append(LocalDateTime.now()).append("\n");
+        report.append("TargetSeat : seatId=").append(targetSeatId).append(" (101-A02), Date=").append(targetDate)
+                .append(", Slot=").append(start).append("-").append(end).append("\n");
+        report.append("Summary    : threads=").append(threads)
+                .append(", success=").append(successCount.get())
+                .append(", rejected=").append(rejectedCount.get())
+                .append(", dbActiveOverlap=").append(dbActiveOverlap).append("\n");
+        report.append("----------------------------------------------------------\n");
+        for (String line : traceLines) {
+            report.append(line).append("\n");
+        }
+        System.out.println(report);
+
+        Path logPath = Paths.get("..", "docs", "concurrency_test_12threads.log").normalize();
+        if (logPath.getParent() != null) {
+            Files.createDirectories(logPath.getParent());
+            Files.write(logPath, report.toString().getBytes(StandardCharsets.UTF_8));
+        }
+
+        // 回滚清理压测创建的预约，保持演示库干净
         for (Reservation r : createdList) {
             reservationService.cancelReservation(r.getUserId(), r.getId(), true);
         }
 
-        Assertions.assertEquals(1, successCount.get(), "同一座位同一时段并发抢座必须严格只有 1 人成功");
-        Assertions.assertEquals(threads - 1, rejectedCount.get(), "其余并发请求必须被防超订机制安全拦截");
+        Assertions.assertEquals(1, successCount.get(), "12 线程并发争抢同一座位必须严格仅 1 人成功");
+        Assertions.assertEquals(threads - 1, rejectedCount.get(), "其余 11 个并发请求必须全部被防超订机制拦截");
+        Assertions.assertEquals(1, dbActiveOverlap, "清理前数据库中该时段有效占用记录必须严格等于 1");
+    }
+
+    private List<Long> ensureStudentPool(int required) {
+        List<User> students = userMapper.findAll("STUDENT", null);
+        List<Long> ids = new ArrayList<Long>();
+        for (User u : students) {
+            if (u.getStatus() != null && u.getStatus() == 1 && u.getCreditScore() >= 75) {
+                ids.add(u.getId());
+            }
+        }
+        int seq = 1;
+        while (ids.size() < required) {
+            String sno = String.format("2414110499%02d", seq++);
+            User existing = userMapper.findByStudentNo(sno);
+            if (existing == null) {
+                User u = new User();
+                u.setStudentNo(sno);
+                u.setPasswordHash(PasswordUtil.hash("123456"));
+                u.setRealName("压测同学" + seq);
+                u.setCollege("计算机与人工智能学院");
+                u.setMajorClass("24智能本04");
+                u.setPhone("138000099" + String.format("%02d", seq));
+                u.setRole("STUDENT");
+                u.setCreditScore(95);
+                u.setStatus(1);
+                u.setPreferTags("靠窗,电源");
+                userMapper.insert(u);
+                ids.add(u.getId());
+            } else {
+                ids.add(existing.getId());
+            }
+        }
+        return ids.subList(0, required);
     }
 }
