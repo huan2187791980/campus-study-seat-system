@@ -2,29 +2,24 @@
   <div class="card">
     <div class="card-header">
       <h3 class="card-title">
-        <TrendingUp :size="16" :stroke-width="1.8" />
-        <span>空位与拥挤度预测 · {{ forecast?.roomName || '全馆' }}</span>
+        <TrendingUp :size="17" :stroke-width="1.8" />
+        <span>分时负荷预测与周内拥挤规律 · {{ forecast?.roomName || '全馆' }}</span>
       </h3>
       <span class="helper-text" v-if="forecast">
-        基于近 {{ forecast.sampleDays }} 天真实预约记录建模
+        近 {{ forecast.sampleDays }} 日序列季节-趋势平滑（含波动区间）
       </span>
     </div>
     <div class="card-body">
-      <div v-if="loading" class="loading-inline">正在计算预测曲线...</div>
+      <div v-if="loading" class="loading-inline">正在计算分时负荷曲线...</div>
       <template v-else-if="forecast">
-        <div class="advisory-bar">
-          <AlertCircle :size="15" :stroke-width="1.8" style="flex-shrink: 0; margin-top: 2px;" />
-          <span>{{ forecast.advisory }}</span>
-        </div>
-
         <div class="forecast-grid">
           <div>
-            <div class="sub-label">当日分时段预测占用率（08:00–22:00）</div>
+            <div class="sub-label">{{ forecast.date }} 逐小时占用率预测（08:00–22:00）</div>
             <div ref="chartEl" class="chart-box"></div>
           </div>
 
           <div>
-            <div class="sub-label">周内拥挤度规律矩阵（平均占用率）</div>
+            <div class="sub-label">周内负荷规律热力表（平均占用率）</div>
             <div class="heatmap-wrap">
               <div class="hm-row hm-head">
                 <span class="hm-day">星期</span>
@@ -49,7 +44,7 @@
           </div>
         </div>
       </template>
-      <div v-else class="empty-state">暂无预测数据</div>
+      <div v-else class="empty-state">暂无负荷预测数据</div>
     </div>
   </div>
 </template>
@@ -57,7 +52,7 @@
 <script setup>
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts'
-import { TrendingUp, AlertCircle } from 'lucide-vue-next'
+import { TrendingUp } from 'lucide-vue-next'
 import { api } from '../api/http'
 
 const props = defineProps({
@@ -71,10 +66,10 @@ const chartEl = ref(null)
 let chartInstance = null
 
 function heatStyle(val) {
-  if (val >= 72) return { background: '#e7b5a6', color: '#6b2011' }
-  if (val >= 50) return { background: '#f2dfb8', color: '#6d4709' }
-  if (val >= 30) return { background: '#d4e8df', color: '#174939' }
-  return { background: '#edf3f0', color: '#4d6159' }
+  if (val >= 72) return { background: '#e8b8a9', color: '#691f10' }
+  if (val >= 52) return { background: '#f2dfb8', color: '#6b4608' }
+  if (val >= 32) return { background: '#d4e8df', color: '#164737' }
+  return { background: '#eef3f0', color: '#4c6058' }
 }
 
 async function loadForecast() {
@@ -97,43 +92,58 @@ function renderChart() {
     chartInstance = echarts.init(chartEl.value)
   }
   const pts = forecast.value.hourlyForecast || []
+  const bandDiff = pts.map((p) => Math.max(0, Number((p.upperRate - p.lowerRate).toFixed(1))))
+
   chartInstance.setOption({
-    grid: { left: 38, right: 16, top: 20, bottom: 28 },
+    grid: { left: 42, right: 16, top: 20, bottom: 32 },
     tooltip: {
       trigger: 'axis',
       formatter: (items) => {
         const idx = items[0].dataIndex
         const p = pts[idx]
-        return `${p.hour}<br/>预测占用率：<b>${p.predictedRate}%</b>（${p.level}）<br/>预计余座：${p.estimatedFreeSeats} 个`
+        return `${p.hour}<br/>预测占用率：<b>${p.predictedRate}%</b>（${p.level}）<br/>波动区间：${p.lowerRate}% – ${p.upperRate}%<br/>预计余座：${p.estimatedFreeSeats} 座`
       }
     },
     xAxis: {
       type: 'category',
       data: pts.map((p) => p.hour),
       axisLine: { lineStyle: { color: '#cfd6d0' } },
-      axisLabel: { color: '#5e6d66', fontSize: 11 }
+      axisLabel: { color: '#516059', fontSize: 12 }
     },
     yAxis: {
       type: 'value',
       max: 100,
-      axisLabel: { color: '#5e6d66', fontSize: 11, formatter: '{value}%' },
-      splitLine: { lineStyle: { color: '#eef1ee' } }
+      axisLabel: { color: '#516059', fontSize: 12, formatter: '{value}%' },
+      splitLine: { lineStyle: { color: '#edf0ed' } }
     },
     series: [
+      {
+        name: '区间下界',
+        type: 'line',
+        data: pts.map((p) => p.lowerRate),
+        lineStyle: { opacity: 0 },
+        stack: 'confidence-band',
+        symbol: 'none',
+        silent: true
+      },
+      {
+        name: '波动区间',
+        type: 'line',
+        data: bandDiff,
+        lineStyle: { opacity: 0 },
+        areaStyle: { color: 'rgba(29, 89, 70, 0.14)' },
+        stack: 'confidence-band',
+        symbol: 'none',
+        silent: true
+      },
       {
         name: '预测占用率',
         type: 'line',
         smooth: true,
         symbolSize: 6,
         data: pts.map((p) => p.predictedRate),
-        lineStyle: { color: '#1f5c49', width: 2.2 },
-        itemStyle: { color: '#1f5c49' },
-        areaStyle: {
-          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: 'rgba(31, 92, 73, 0.22)' },
-            { offset: 1, color: 'rgba(31, 92, 73, 0.02)' }
-          ])
-        }
+        lineStyle: { color: '#1d5946', width: 2.4 },
+        itemStyle: { color: '#1d5946' }
       }
     ]
   })
@@ -159,58 +169,46 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.advisory-bar {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 6px;
-  background: var(--warn-soft);
-  color: #7c4d0a;
-  font-size: 13px;
-  margin-bottom: 14px;
-  border: 1px solid #efd8b0;
-}
 .forecast-grid {
   display: grid;
-  grid-template-columns: 1.5fr 1fr;
-  gap: 18px;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 22px;
 }
 .sub-label {
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--text-secondary);
-  margin-bottom: 8px;
+  margin-bottom: 10px;
 }
 .chart-box {
   width: 100%;
-  height: 225px;
+  height: 235px;
 }
 .heatmap-wrap {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 .hm-row {
   display: grid;
-  grid-template-columns: 44px repeat(4, 1fr);
-  gap: 5px;
+  grid-template-columns: 46px repeat(4, 1fr);
+  gap: 6px;
   align-items: center;
 }
 .hm-head {
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-muted);
   text-align: center;
   margin-bottom: 2px;
 }
 .hm-day {
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-secondary);
   font-weight: 500;
 }
 .hm-cell {
   text-align: center;
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 600;
   padding: 5px 4px;
   border-radius: 4px;

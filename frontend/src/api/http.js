@@ -88,13 +88,18 @@ export const api = {
   confirmWaitlist: (id) => request(`/waitlist/${id}/confirm`, { method: 'POST' }),
   cancelWaitlist: (id) => request(`/waitlist/${id}`, { method: 'DELETE' }),
 
-  // 智能推荐、预测、自然语言找座与数据分析
+  // 智能调度、预测、错峰建议、学习计划与数据分析
   recommendSeats: (params) => request(`/smart/recommend${buildQuery(params)}`),
   forecastCrowd: (params) => request(`/smart/forecast${buildQuery(params)}`),
+  peakShift: (params) => request(`/smart/peak-shift${buildQuery(params)}`),
   nlpBook: (query) => request('/smart/nlp-book', { method: 'POST', body: JSON.stringify({ query }) }),
+  generateStudyPlan: (body) => request('/smart/study-plan', { method: 'POST', body: JSON.stringify(body) }),
+  applyStudyPlan: (items) => request('/smart/study-plan/apply', { method: 'POST', body: JSON.stringify({ items }) }),
   anomalies: (days = 30) => request(`/smart/anomalies${buildQuery({ days })}`),
   analytics: (days = 30) => request(`/smart/analytics${buildQuery({ days })}`),
   weeklyReport: (days = 30) => request('/smart/weekly-report', { method: 'POST', body: JSON.stringify({ days }) }),
+  getLlmConfig: () => request('/smart/llm-config'),
+  updateLlmConfig: (body) => request('/smart/llm-config', { method: 'PUT', body: JSON.stringify(body) }),
 
   // 公告与管理配置
   listNotices: (limit = 10) => request(`/notices${buildQuery({ limit })}`),

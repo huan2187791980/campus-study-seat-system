@@ -1,23 +1,23 @@
 <template>
   <main class="page-container">
-    <!-- 1. 当前有效预约实时状态条 -->
+    <!-- 1. 顶部：仅在存在进行中预约时显示紧凑状态条 -->
     <section v-if="activeReservation" class="active-banner card">
       <div class="ab-left">
-        <span class="badge" :class="statusBadgeClass(activeReservation.status)">
+        <span class="status-tag" :class="statusTagClass(activeReservation.status)">
           {{ statusLabel(activeReservation.status) }}
         </span>
-        <strong>{{ activeReservation.roomName }} · {{ activeReservation.seatNo }} 座</strong>
+        <strong class="ab-seat">{{ activeReservation.roomName }} · {{ activeReservation.seatNo }} 座</strong>
         <span class="ab-time">
           {{ activeReservation.reserveDate }} {{ fmtTime(activeReservation.startTime) }}–{{ fmtTime(activeReservation.endTime) }}
         </span>
         <span v-if="countdownText" class="ab-countdown">
-          <Clock :size="13" :stroke-width="2" />
+          <Clock :size="14" :stroke-width="2" />
           {{ countdownText }}
         </span>
       </div>
       <div class="ab-actions">
         <button class="btn btn-sm" @click="openQr(activeReservation)">
-          <QrCode :size="13" /> 查看签到码
+          <QrCode :size="14" /> 桌面签到码
         </button>
         <button
           v-if="activeReservation.status === 'PENDING_CHECKIN'"
@@ -70,119 +70,112 @@
       </div>
     </section>
 
-    <!-- 2. 自习室切换条（全真实实时余座） -->
-    <section class="room-tabs">
-      <button
-        v-for="r in rooms"
-        :key="r.id"
-        class="room-tab card"
-        :class="{ active: selectedRoomId === r.id }"
-        @click="selectRoom(r.id)"
-      >
-        <div class="rt-top">
-          <span class="rt-name">{{ r.roomName }}</span>
-          <span class="rt-floor">{{ r.floor }}F · {{ roomTypeLabel(r.roomType) }}</span>
-        </div>
-        <div class="rt-nums">
-          <span class="rt-free">空闲 <strong>{{ r.availableCount }}</strong> / {{ r.capacity }}</span>
-          <span class="rt-rate">占用 {{ r.occupancyRate }}%</span>
-        </div>
-        <div class="rt-bar">
-          <div class="rt-fill" :style="{ width: r.occupancyRate + '%' }"></div>
-        </div>
-      </button>
-    </section>
+    <!-- 2. 顶部水平房间切换 Tab（取代原先臃肿的四张大房间卡片，把首屏焦点还给座位图） -->
+    <div class="room-strip">
+      <div class="room-nav-tabs">
+        <button
+          v-for="r in rooms"
+          :key="r.id"
+          type="button"
+          class="room-nav-btn"
+          :class="{ active: selectedRoomId === r.id }"
+          @click="selectRoom(r.id)"
+        >
+          <span class="rnb-name">{{ r.roomName }}</span>
+          <span class="rnb-free">余 {{ r.availableCount }}/{{ r.capacity }}</span>
+        </button>
+      </div>
+    </div>
 
-    <!-- 3. 主工作台：左平面图+时间轴，右座位详情+个性化推荐 -->
+    <!-- 3. 核心两栏：左侧大平面座位图主舞台（70%），右侧仅留“座位详情”与“差异化推荐”两张卡（30%） -->
     <div class="workspace-grid">
       <div class="ws-main">
-        <!-- 日期、时间轴与属性筛选 -->
-        <section class="card filter-card">
-          <div class="filter-row">
-            <div class="date-pills">
-              <button
-                v-for="d in dateOptions"
-                :key="d.value"
-                class="pill-btn"
-                :class="{ active: queryDate === d.value }"
-                @click="changeDate(d.value)"
-              >
-                {{ d.label }}
-              </button>
-            </div>
-            <div class="preset-pills">
-              <button
-                v-for="p in slotPresets"
-                :key="p.label"
-                class="pill-btn"
-                :class="{ active: startTime === p.start && endTime === p.end }"
-                @click="applyPreset(p.start, p.end)"
-              >
-                {{ p.label }}
-              </button>
-            </div>
-          </div>
+        <section class="card stage-card">
+          <!-- 一体化条件筛选头 -->
+          <div class="stage-toolbar">
+            <div class="st-group">
+              <div class="seg-group">
+                <button
+                  v-for="d in dateOptions"
+                  :key="d.value"
+                  type="button"
+                  class="seg-btn"
+                  :class="{ active: queryDate === d.value }"
+                  @click="queryDate = d.value"
+                >
+                  {{ d.label }}
+                </button>
+              </div>
 
-          <!-- 可视化时间轴选段器 -->
-          <div class="timeline-selector">
-            <div class="tl-head">
-              <span class="tl-title">
-                时段拖选：<strong>{{ startTime }} – {{ endTime }}</strong>
-                <span class="helper-text" style="margin-left: 8px;">点击两个刻度快速设定起止时间</span>
-              </span>
-              <div class="attr-filters">
-                <label class="chk-label"><input type="checkbox" v-model="filterWindow" /> 靠窗</label>
-                <label class="chk-label"><input type="checkbox" v-model="filterPower" /> 电源</label>
-                <label class="chk-label"><input type="checkbox" v-model="filterLamp" /> 台灯</label>
+              <div class="time-range-inline">
+                <select v-model="startTime" class="select time-select" @change="ensureValidEnd">
+                  <option v-for="t in startOptions" :key="t" :value="t">{{ t }}</option>
+                </select>
+                <span style="color: var(--text-muted);">至</span>
+                <select v-model="endTime" class="select time-select">
+                  <option v-for="t in endOptions" :key="t" :value="t">{{ t }}</option>
+                </select>
+              </div>
+
+              <div class="preset-links">
+                <button
+                  v-for="p in slotPresets"
+                  :key="p.label"
+                  type="button"
+                  class="link-btn"
+                  :class="{ active: startTime === p.start && endTime === p.end }"
+                  @click="applyPreset(p.start, p.end)"
+                >
+                  {{ p.label }}
+                </button>
               </div>
             </div>
-            <div class="tl-track">
-              <button
-                v-for="t in timelineTicks"
-                :key="t"
-                type="button"
-                class="tl-slot"
-                :class="{
-                  selected: isTickInRange(t),
-                  edge: t === startTime || t === endTime,
-                  busy: isTickBusyOnSelectedSeat(t)
-                }"
-                :title="`${t} ${isTickBusyOnSelectedSeat(t) ? '(当前选中座位此时段已占用)' : ''}`"
-                @click="pickTick(t)"
-              >
-                <span v-if="t.endsWith(':00')" class="tl-label">{{ t.slice(0, 2) }}</span>
-              </button>
+
+            <div class="attr-checks">
+              <label class="chk-label"><input type="checkbox" v-model="filterWindow" /> 靠窗</label>
+              <label class="chk-label"><input type="checkbox" v-model="filterPower" /> 电源</label>
+              <label class="chk-label"><input type="checkbox" v-model="filterLamp" /> 台灯</label>
             </div>
           </div>
-        </section>
 
-        <!-- 2D 交互式自习室平面座位图 -->
-        <section class="card map-card">
-          <div class="card-header">
-            <h2 class="card-title">
-              <MapPin :size="16" :stroke-width="1.8" />
-              <span>{{ seatMap?.room?.roomName || '自习室平面图' }}</span>
-              <span class="helper-text" v-if="seatMap?.room" style="font-weight: 400;">
-                开放 {{ fmtTime(seatMap.room.openTime) }}–{{ fmtTime(seatMap.room.closeTime) }}
-              </span>
-            </h2>
+          <!-- 嵌入式错峰调度建议闭环条（当预测峰值较高时主动引导一键换室或改期） -->
+          <div v-if="peakAdvice && peakAdvice.hasSuggestion" class="peak-shift-bar">
+            <div class="ps-text">
+              <ArrowRightLeft :size="15" :stroke-width="1.9" />
+              <span>{{ peakAdvice.message }}</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-warn" @click="applyPeakShift">
+              {{ peakAdvice.actionLabel }}
+            </button>
+          </div>
+
+          <!-- 平面图标题与图例 -->
+          <div class="map-head">
+            <div>
+              <h1 class="room-heading">{{ seatMap?.room?.roomName || '自习室平面布局' }}</h1>
+              <p class="room-sub" v-if="seatMap?.room">
+                {{ seatMap.room.floor }} 楼 · 开放 {{ fmtTime(seatMap.room.openTime) }}–{{ fmtTime(seatMap.room.closeTime) }} · {{ seatMap.room.description }}
+              </p>
+            </div>
             <div class="legend-bar">
-              <span class="lg"><i class="dot dot-free"></i>空闲({{ seatMap?.availableCount ?? 0 }})</span>
-              <span class="lg"><i class="dot dot-mine"></i>我的</span>
+              <span class="lg"><i class="dot dot-free"></i>空闲 {{ seatMap?.availableCount ?? 0 }}</span>
+              <span class="lg"><i class="dot dot-mine"></i>本人预约</span>
               <span class="lg"><i class="dot dot-use"></i>使用中</span>
               <span class="lg"><i class="dot dot-leave"></i>暂离</span>
               <span class="lg"><i class="dot dot-pend"></i>待签到</span>
-              <span class="lg"><i class="dot dot-maint"></i>维护</span>
+              <span class="lg"><i class="dot dot-maint"></i>检修</span>
             </div>
           </div>
-          <div class="card-body">
-            <div v-if="loadingMap" class="loading-inline">正在刷新平面座位状态...</div>
+
+          <!-- 大尺寸高可读性 2D 座位平面图 -->
+          <div class="map-canvas">
+            <div v-if="loadingMap" class="loading-inline">正在同步座位实时状态...</div>
             <div v-else-if="seatMap" class="floor-plan">
-              <div class="window-strip">南侧采光窗边区</div>
+              <div class="window-strip">南向采光玻璃幕墙（靠窗侧）</div>
               <div class="plan-body">
                 <div
                   class="seat-grid"
-                  :style="{ gridTemplateColumns: `repeat(${seatMap.room.gridCols}, minmax(94px, 1fr))` }"
+                  :style="{ gridTemplateColumns: `repeat(${seatMap.room.gridCols}, minmax(112px, 1fr))` }"
                 >
                   <button
                     v-for="s in filteredSeats"
@@ -195,171 +188,130 @@
                     ]"
                     @click="selectedSeat = s"
                   >
-                    <div class="st-head">
+                    <div class="st-top">
                       <span class="st-no">{{ s.seatNo }}</span>
-                      <span class="st-badge">{{ seatStateShort(s.displayState) }}</span>
+                      <span class="st-state">{{ seatStateShort(s.displayState) }}</span>
                     </div>
-                    <div class="st-icons">
-                      <span v-if="s.hasWindow" title="靠窗"><Sun :size="12" /></span>
-                      <span v-if="s.hasPower" title="电源插座"><Plug :size="12" /></span>
-                      <span v-if="s.hasLamp" title="护眼台灯"><LampDesk :size="12" /></span>
+                    <div class="st-equip">
+                      {{ formatEquipText(s) }}
                     </div>
-                    <div class="st-zone">{{ s.zoneLabel }}</div>
                   </button>
                 </div>
               </div>
-              <div class="corridor-strip">主过道与入口签到处（桌面二维码扫码入座）</div>
+              <div class="corridor-strip">主通道与桌面扫码签到区</div>
             </div>
-            <div v-else class="empty-state">请选择一间自习室查看平面图</div>
           </div>
         </section>
 
-        <!-- 拥挤度预测图表与热力矩阵 -->
+        <!-- 下方负荷预测与周规律 -->
         <CrowdForecastPanel :room-id="selectedRoomId" :date="queryDate" />
       </div>
 
-      <!-- 右侧栏：座位详情下单 + 个性化推荐 + 公告 -->
+      <!-- 右侧栏：严格只保留“选中座位详情”与“差异化推荐”两张卡 -->
       <aside class="ws-side">
-        <!-- 选中座位详情与下单面板 -->
+        <!-- 卡片 1：当前选中座位详情 -->
         <section class="card">
           <div class="card-header">
-            <h3 class="card-title">
-              <Armchair :size="16" :stroke-width="1.8" />
-              <span>{{ selectedSeat ? `${selectedSeat.seatNo} 号座位详情` : '请选择左侧座位' }}</span>
-            </h3>
-            <span v-if="selectedSeat" class="badge" :class="seatBadgeClass(selectedSeat.displayState)">
+            <h2 class="card-title">
+              <span>{{ selectedSeat ? `${selectedSeat.seatNo} 座详情` : '座位详情与预约' }}</span>
+            </h2>
+            <span v-if="selectedSeat" class="status-tag" :class="seatStatusClass(selectedSeat.displayState)">
               {{ seatStateLabel(selectedSeat.displayState) }}
             </span>
           </div>
           <div class="card-body">
             <template v-if="selectedSeat">
-              <div class="detail-meta">
-                <div><span>所属区域：</span>{{ selectedSeat.zoneLabel }}（第 {{ selectedSeat.rowIdx }} 排第 {{ selectedSeat.colIdx }} 列）</div>
-                <div>
-                  <span>座位配置：</span>
-                  <span class="tag-list">
-                    <span v-if="selectedSeat.hasWindow" class="badge badge-green">靠窗</span>
-                    <span v-if="selectedSeat.hasPower" class="badge badge-green">电源插座</span>
-                    <span v-if="selectedSeat.hasLamp" class="badge badge-green">护眼台灯</span>
-                    <span v-if="!selectedSeat.hasWindow && !selectedSeat.hasPower && !selectedSeat.hasLamp" class="badge badge-gray">基础座</span>
-                  </span>
+              <div class="detail-rows">
+                <div class="d-row">
+                  <span class="d-key">空间位置</span>
+                  <span>{{ selectedSeat.zoneLabel }}（第 {{ selectedSeat.rowIdx }} 排第 {{ selectedSeat.colIdx }} 列）</span>
                 </div>
-                <div><span>预约时段：</span><strong>{{ queryDate }} {{ startTime }} – {{ endTime }}</strong></div>
+                <div class="d-row">
+                  <span class="d-key">桌面设施</span>
+                  <span>{{ formatEquipFull(selectedSeat) }}</span>
+                </div>
+                <div class="d-row">
+                  <span class="d-key">预约时段</span>
+                  <strong>{{ queryDate }} {{ startTime }}–{{ endTime }}</strong>
+                </div>
               </div>
 
               <div class="day-slots-box">
-                <div class="ds-title">该座 {{ queryDate }} 占用时间轴</div>
+                <div class="ds-title">{{ queryDate }} 该座已占时段</div>
                 <div v-if="selectedSeat.daySlots && selectedSeat.daySlots.length" class="ds-list">
                   <div v-for="sl in selectedSeat.daySlots" :key="sl.reservationId" class="ds-item">
-                    <span>{{ sl.startTime }} – {{ sl.endTime }}</span>
-                    <span class="badge" :class="sl.mine ? 'badge-blue' : 'badge-gray'">
-                      {{ sl.mine ? '我的预约' : statusLabel(sl.status) }}
+                    <span>{{ sl.startTime }}–{{ sl.endTime }}</span>
+                    <span style="color: var(--text-secondary);">
+                      {{ sl.mine ? '本人已约' : statusLabel(sl.status) }}
                     </span>
                   </div>
                 </div>
-                <div v-else class="helper-text">当日目前全天空闲，可自由预约。</div>
+                <div v-else class="helper-text" style="margin-top: 2px;">当日全天暂无其他占用，可放心预约。</div>
               </div>
 
-              <div class="detail-actions">
+              <div style="margin-top: 16px;">
                 <button
                   v-if="selectedSeat.displayState === 'AVAILABLE'"
                   class="btn btn-primary"
-                  style="width: 100%;"
+                  style="width: 100%; height: 40px; font-size: 14.5px;"
                   :disabled="bookingBusy"
                   @click="bookSeat(selectedSeat.id, 'MANUAL')"
                 >
-                  {{ bookingBusy ? '正在锁定座位...' : `确认预约 ${selectedSeat.seatNo}` }}
+                  {{ bookingBusy ? '正在锁定座位...' : `确认预约 ${selectedSeat.seatNo} 座` }}
                 </button>
                 <button
                   v-else-if="selectedSeat.displayState !== 'MAINTENANCE' && selectedSeat.displayState !== 'MY_SEAT'"
                   class="btn btn-warn"
-                  style="width: 100%;"
+                  style="width: 100%; height: 40px;"
                   :disabled="bookingBusy"
                   @click="joinWaitlistForSeat(selectedSeat)"
                 >
-                  该时段已占用 · 加入满座候补队列
+                  加入该座满座候补队列
                 </button>
                 <div v-else-if="selectedSeat.displayState === 'MAINTENANCE'" class="helper-text">
-                  该座位正在检修维护，请切换相邻空闲座位。
+                  该座位桌面设施检修中，请在左侧点选相邻空闲位。
                 </div>
                 <div v-else class="helper-text">
-                  此座位已为您本人预约，可在上方状态条直接签到或管理。
+                  您已锁定该座位，可在页面顶部直接签到或管理状态。
                 </div>
               </div>
             </template>
-            <div v-else class="empty-state" style="padding: 22px 10px;">
-              点击平面图上的任意座位，即可查看当日占用时间轴并一键预约。
+            <div v-else class="empty-hint">
+              请在左侧平面图点击任意座位，查看该座当日占用时间轴并提交预约。
             </div>
           </div>
         </section>
 
-        <!-- 个性化可解释座位推荐 -->
+        <!-- 卡片 2：差异化推荐空位（每张卡推荐依据与理由独立不重复，不堆砌假高分胶囊） -->
         <section class="card">
           <div class="card-header">
-            <h3 class="card-title">
-              <Compass :size="16" :stroke-width="1.8" />
-              <span>为你推荐的空闲座位</span>
-            </h3>
-            <button class="btn btn-sm" @click="loadRecommendations">刷新</button>
+            <h2 class="card-title">个性化推荐空位</h2>
+            <button class="btn btn-sm" @click="loadRecommendations">换一批</button>
           </div>
           <div class="card-body">
-            <div v-if="recProfile" class="profile-summary">
-              历史画像：近 60 天共 {{ recProfile.historyCount }} 次记录 ·
-              靠窗偏好 {{ recProfile.windowPreferenceRate }}% ·
-              电源偏好 {{ recProfile.powerPreferenceRate }}%
-            </div>
-            <div v-if="loadingRec" class="loading-inline">正在匹配偏好座位...</div>
+            <div v-if="loadingRec" class="loading-inline">正在分析偏好与邻座空闲度...</div>
             <div v-else-if="recommendations.length" class="rec-list">
               <div v-for="item in recommendations" :key="item.seatId" class="rec-item">
                 <div class="rec-top">
-                  <div>
-                    <strong>{{ item.roomCode }}室 · {{ item.seatNo }}</strong>
-                    <span class="rec-floor">{{ item.floor }}F {{ item.zoneLabel }}</span>
-                  </div>
-                  <span class="match-score">匹配 {{ item.matchScore }}分</span>
+                  <strong class="rec-seat">{{ item.roomCode }} 室 · {{ item.seatNo }}</strong>
+                  <span class="rec-basis">{{ item.recommendTag }}</span>
                 </div>
                 <p class="rec-reason">{{ item.reasonText }}</p>
                 <div class="rec-foot">
-                  <div class="rec-tags">
-                    <span v-if="item.hasWindow" class="badge badge-gray">靠窗</span>
-                    <span v-if="item.hasPower" class="badge badge-gray">电源</span>
-                    <span v-if="item.hasLamp" class="badge badge-gray">台灯</span>
-                  </div>
+                  <span class="rec-equip">{{ formatEquipItem(item) }}</span>
                   <button
                     class="btn btn-primary btn-sm"
                     :disabled="bookingBusy"
                     @click="bookSeat(item.seatId, 'RECOMMEND')"
                   >
-                    一键预约
+                    直接预约
                   </button>
                 </div>
               </div>
             </div>
-            <div v-else class="empty-state" style="padding: 18px 8px;">
-              当前时段暂无符合条件的空闲座位，可调整时段或使用候补队列。
+            <div v-else class="empty-hint">
+              当前筛选条件下暂无空闲推荐位，可取消勾选部分设施或切换时段。
             </div>
-          </div>
-        </section>
-
-        <!-- 馆内公告 -->
-        <section class="card">
-          <div class="card-header">
-            <h3 class="card-title">
-              <Bell :size="16" :stroke-width="1.8" />
-              <span>自习室公告</span>
-            </h3>
-          </div>
-          <div class="card-body">
-            <div v-if="notices.length" class="notice-list">
-              <div v-for="n in notices" :key="n.id" class="notice-item">
-                <div class="ni-head">
-                  <span v-if="n.pinned" class="badge badge-green">置顶</span>
-                  <strong class="ni-title">{{ n.title }}</strong>
-                </div>
-                <p class="ni-content">{{ n.content }}</p>
-              </div>
-            </div>
-            <div v-else class="empty-state" style="padding: 16px;">暂无公告</div>
           </div>
         </section>
       </aside>
@@ -376,9 +328,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import {
-  MapPin, Sun, Plug, LampDesk, Armchair, Compass, Bell, Clock, QrCode
-} from 'lucide-vue-next'
+import { Clock, QrCode, ArrowRightLeft } from 'lucide-vue-next'
 import { api } from '../api/http'
 import { askConfirm, refreshProfile, showToast } from '../stores/auth'
 import CrowdForecastPanel from '../components/CrowdForecastPanel.vue'
@@ -396,26 +346,24 @@ function formatDateOffset(offset) {
 const dateOptions = [
   { label: '今天', value: formatDateOffset(0) },
   { label: '明天', value: formatDateOffset(1) },
-  { label: '后天', value: formatDateOffset(2) },
-  { label: '大后天', value: formatDateOffset(3) }
+  { label: '后天', value: formatDateOffset(2) }
 ]
 
 const slotPresets = [
-  { label: '上午 08:30-12:00', start: '08:30', end: '12:00' },
-  { label: '下午 14:00-18:00', start: '14:00', end: '18:00' },
-  { label: '晚间 18:30-21:30', start: '18:30', end: '21:30' }
+  { label: '上午', start: '08:30', end: '12:00' },
+  { label: '下午', start: '14:00', end: '18:00' },
+  { label: '晚间', start: '18:30', end: '21:30' }
 ]
 
-const timelineTicks = []
+const allTicks = []
 for (let h = 7; h <= 22; h++) {
-  if (h > 7) timelineTicks.push(`${String(h).padStart(2, '0')}:00`)
-  timelineTicks.push(`${String(h).padStart(2, '0')}:30`)
+  if (h > 7) allTicks.push(`${String(h).padStart(2, '0')}:00`)
+  allTicks.push(`${String(h).padStart(2, '0')}:30`)
 }
+const startOptions = allTicks.slice(0, -1)
 
-// 默认选一个尚未过去的合理时段
 function defaultRange() {
-  const now = new Date()
-  const h = now.getHours()
+  const h = new Date().getHours()
   if (h < 11) return ['08:30', '12:00']
   if (h < 17) return ['14:00', '18:00']
   if (h < 21) return ['18:30', '21:30']
@@ -426,7 +374,8 @@ const [defStart, defEnd] = defaultRange()
 const queryDate = ref(new Date().getHours() >= 21 ? formatDateOffset(1) : formatDateOffset(0))
 const startTime = ref(defStart)
 const endTime = ref(defEnd)
-let pickingStart = true
+
+const endOptions = computed(() => allTicks.filter((t) => t > startTime.value))
 
 const filterWindow = ref(false)
 const filterPower = ref(false)
@@ -439,10 +388,9 @@ const loadingMap = ref(false)
 const selectedSeat = ref(null)
 
 const recommendations = ref([])
-const recProfile = ref(null)
 const loadingRec = ref(false)
+const peakAdvice = ref(null)
 
-const notices = ref([])
 const myReservations = ref([])
 const bookingBusy = ref(false)
 const actionBusy = ref(false)
@@ -463,14 +411,14 @@ const countdownText = computed(() => {
   let prefix = ''
   if (r.status === 'PENDING_CHECKIN' && r.checkinDeadline) {
     targetStr = r.checkinDeadline
-    prefix = '距签到截止 '
+    prefix = '签到剩余 '
   } else if (r.status === 'TEMP_LEAVE' && r.leaveDeadline) {
     targetStr = r.leaveDeadline
-    prefix = '距暂离超时 '
+    prefix = '暂离剩余 '
   }
   if (!targetStr) return ''
   const diffSec = Math.floor((new Date(targetStr.replace(' ', 'T')).getTime() - nowTick.value) / 1000)
-  if (diffSec <= 0) return prefix + '已到期，系统巡检中'
+  if (diffSec <= 0) return prefix + '已到期'
   const min = Math.floor(diffSec / 60)
   const sec = diffSec % 60
   return `${prefix}${min} 分 ${String(sec).padStart(2, '0')} 秒`
@@ -487,13 +435,39 @@ const filteredSeats = computed(() => {
   })
 })
 
+function ensureValidEnd() {
+  if (endTime.value <= startTime.value) {
+    const idx = allTicks.indexOf(startTime.value)
+    endTime.value = allTicks[Math.min(allTicks.length - 1, idx + 4)]
+  }
+}
+
 function fmtTime(t) {
   return t ? String(t).slice(0, 5) : ''
 }
 
-function roomTypeLabel(t) {
-  const m = { QUIET: '静音区', GENERAL: '综合区', DISCUSSION: '讨论区', POWER: '电源区' }
-  return m[t] || t
+function formatEquipText(s) {
+  const arr = []
+  if (s.hasWindow) arr.push('靠窗')
+  if (s.hasPower) arr.push('电源')
+  if (s.hasLamp) arr.push('台灯')
+  return arr.length ? arr.join(' · ') : '标准阅读座'
+}
+
+function formatEquipFull(s) {
+  const arr = []
+  if (s.hasWindow) arr.push('靠窗自然采光')
+  if (s.hasPower) arr.push('桌面供电插座')
+  if (s.hasLamp) arr.push('独立护眼台灯')
+  return arr.length ? arr.join(' · ') : '标准桌面配置'
+}
+
+function formatEquipItem(item) {
+  const arr = [`${item.floor} 楼`]
+  if (item.hasWindow) arr.push('靠窗')
+  if (item.hasPower) arr.push('电源')
+  if (item.hasLamp) arr.push('台灯')
+  return arr.join(' · ')
 }
 
 function statusLabel(s) {
@@ -509,85 +483,66 @@ function statusLabel(s) {
   return m[s] || s
 }
 
-function statusBadgeClass(s) {
-  if (s === 'IN_USE') return 'badge-green'
-  if (s === 'PENDING_CHECKIN') return 'badge-pending'
-  if (s === 'TEMP_LEAVE') return 'badge-warn'
-  return 'badge-gray'
+function statusTagClass(s) {
+  if (s === 'IN_USE') return 'st-green'
+  if (s === 'PENDING_CHECKIN') return 'st-pending'
+  if (s === 'TEMP_LEAVE') return 'st-warn'
+  return 'st-gray'
 }
 
 function seatStateShort(s) {
   const m = {
-    AVAILABLE: '空',
-    MY_SEAT: '我的',
+    AVAILABLE: '空闲',
+    MY_SEAT: '本人',
     IN_USE: '在座',
     TEMP_LEAVE: '暂离',
     PENDING_CHECKIN: '待签',
-    MAINTENANCE: '维护'
+    MAINTENANCE: '检修'
   }
   return m[s] || s
 }
 
 function seatStateLabel(s) {
   const m = {
-    AVAILABLE: '当前时段空闲',
-    MY_SEAT: '本人已预约',
-    IN_USE: '使用中',
-    TEMP_LEAVE: '暂离中',
-    PENDING_CHECKIN: '待签到',
-    MAINTENANCE: '维修封座'
+    AVAILABLE: '空闲可约',
+    MY_SEAT: '本人已约',
+    IN_USE: '他人使用中',
+    TEMP_LEAVE: '暂离保留中',
+    PENDING_CHECKIN: '待扫码签到',
+    MAINTENANCE: '设施检修'
   }
   return m[s] || s
 }
 
-function seatBadgeClass(s) {
-  if (s === 'AVAILABLE') return 'badge-green'
-  if (s === 'MY_SEAT') return 'badge-blue'
-  if (s === 'TEMP_LEAVE') return 'badge-warn'
-  if (s === 'PENDING_CHECKIN') return 'badge-pending'
-  return 'badge-gray'
-}
-
-function isTickInRange(t) {
-  return t >= startTime.value && t < endTime.value
-}
-
-function isTickBusyOnSelectedSeat(t) {
-  if (!selectedSeat.value || !selectedSeat.value.daySlots) return false
-  return selectedSeat.value.daySlots.some((sl) => t >= sl.startTime && t < sl.endTime)
-}
-
-function pickTick(t) {
-  if (pickingStart) {
-    startTime.value = t
-    if (endTime.value <= t) {
-      const idx = timelineTicks.indexOf(t)
-      endTime.value = timelineTicks[Math.min(timelineTicks.length - 1, idx + 4)]
-    }
-    pickingStart = false
-  } else {
-    if (t <= startTime.value) {
-      startTime.value = t
-    } else {
-      endTime.value = t
-      pickingStart = true
-    }
-  }
+function seatStatusClass(s) {
+  if (s === 'AVAILABLE') return 'st-green'
+  if (s === 'MY_SEAT') return 'st-blue'
+  if (s === 'TEMP_LEAVE') return 'st-warn'
+  if (s === 'PENDING_CHECKIN') return 'st-pending'
+  return 'st-gray'
 }
 
 function applyPreset(st, et) {
   startTime.value = st
   endTime.value = et
-  pickingStart = true
-}
-
-function changeDate(d) {
-  queryDate.value = d
 }
 
 function selectRoom(id) {
   selectedRoomId.value = id
   selectedSeat.value = null
+}
+
+function applyPeakShift() {
+  if (!peakAdvice.value) return
+  if (peakAdvice.value.targetRoomId) {
+    selectedRoomId.value = peakAdvice.value.targetRoomId
+  }
+  if (peakAdvice.value.targetStartTime && peakAdvice.value.targetEndTime) {
+    startTime.value = peakAdvice.value.targetStartTime
+    endTime.value = peakAdvice.value.targetEndTime
+  }
+  selectedSeat.value = null
+  showToast('已切换至错峰低密方案')
 }
 
 async function loadRooms() {
@@ -612,11 +567,29 @@ async function loadSeatMap() {
     if (selectedSeat.value) {
       const refreshed = (seatMap.value.seats || []).find((s) => s.id === selectedSeat.value.id)
       selectedSeat.value = refreshed || null
+    } else if (seatMap.value.seats && seatMap.value.seats.length) {
+      // 默认预选第一个空闲座，让右侧详情卡开屏即有实质内容而非空框
+      selectedSeat.value = seatMap.value.seats.find((s) => s.displayState === 'AVAILABLE') || seatMap.value.seats[0]
     }
   } catch (e) {
     showToast(e.message, 'error')
   } finally {
     loadingMap.value = false
+  }
+}
+
+async function loadPeakAdvice() {
+  if (!selectedRoomId.value) return
+  try {
+    const res = await api.peakShift({
+      roomId: selectedRoomId.value,
+      date: queryDate.value,
+      startTime: startTime.value,
+      endTime: endTime.value
+    })
+    peakAdvice.value = res.data
+  } catch {
+    peakAdvice.value = null
   }
 }
 
@@ -630,10 +603,9 @@ async function loadRecommendations() {
       preferWindow: filterWindow.value || '',
       preferPower: filterPower.value || '',
       preferLamp: filterLamp.value || '',
-      limit: 4
+      limit: 3
     })
     recommendations.value = res.data.recommendations || []
-    recProfile.value = res.data.userProfile || null
   } catch {
     recommendations.value = []
   } finally {
@@ -652,7 +624,7 @@ async function loadMyActive() {
 
 async function loadAllData() {
   await loadRooms()
-  await Promise.all([loadSeatMap(), loadRecommendations(), loadMyActive()])
+  await Promise.all([loadSeatMap(), loadPeakAdvice(), loadRecommendations(), loadMyActive()])
 }
 
 async function bookSeat(seatId, source) {
@@ -665,7 +637,7 @@ async function bookSeat(seatId, source) {
       endTime: endTime.value,
       source
     })
-    showToast('预约成功，请在截止时间前完成扫码签到')
+    showToast('座位已锁定，请在截止前完成扫码签到')
     await Promise.all([loadAllData(), refreshProfile()])
   } catch (e) {
     showToast(e.message, 'error')
@@ -686,7 +658,7 @@ async function joinWaitlistForSeat(seat) {
       preferWindow: seat.hasWindow,
       preferPower: seat.hasPower
     })
-    showToast('已加入候补队列，该座释放后将第一时间分配给您')
+    showToast('已加入满座候补，座位释放后自动顺延分配')
   } catch (e) {
     showToast(e.message, 'error')
   } finally {
@@ -704,7 +676,7 @@ async function doCheckIn(r) {
   actionBusy.value = true
   try {
     await api.checkIn(r.id, r.qrToken)
-    showToast('签到成功，已进入使用中状态')
+    showToast('签到完成，座位已切换为使用中')
     await loadAllData()
   } catch (e) {
     showToast(e.message, 'error')
@@ -730,7 +702,7 @@ async function doReturn(r) {
   actionBusy.value = true
   try {
     await api.returnFromLeave(r.id)
-    showToast('欢迎回来，已恢复使用中')
+    showToast('已恢复在座使用状态')
     await loadAllData()
   } catch (e) {
     showToast(e.message, 'error')
@@ -743,7 +715,7 @@ async function doExtend(r) {
   actionBusy.value = true
   try {
     await api.extendReservation(r.id, 60)
-    showToast('已成功续约 1 小时')
+    showToast('已续约延长 1 小时')
     await loadAllData()
   } catch (e) {
     showToast(e.message, 'error')
@@ -755,7 +727,7 @@ async function doExtend(r) {
 async function doCheckOut(r) {
   const ok = await askConfirm({
     title: '确认签退释放座位',
-    message: `确认提前结束 ${r.roomName} ${r.seatNo} 座的自习并释放座位吗？`,
+    message: `确认结束 ${r.roomName} ${r.seatNo} 座的使用并立即释放座位吗？`,
     confirmText: '确认签退',
     danger: true
   })
@@ -763,7 +735,7 @@ async function doCheckOut(r) {
   actionBusy.value = true
   try {
     await api.checkOut(r.id)
-    showToast('已签退释放座位，守约信用分已结算')
+    showToast('已签退释放座位，守约信用已结算')
     await Promise.all([loadAllData(), refreshProfile()])
   } catch (e) {
     showToast(e.message, 'error')
@@ -774,8 +746,8 @@ async function doCheckOut(r) {
 
 async function doCancel(r) {
   const ok = await askConfirm({
-    title: '确认取消本次预约',
-    message: `取消后 ${r.roomName} ${r.seatNo} 座将立即释放给其他同学或候补队列。`,
+    title: '确认取消预约',
+    message: `取消后 ${r.roomName} ${r.seatNo} 座将释放给其他同学或候补队列。`,
     confirmText: '确认取消',
     danger: true
   })
@@ -797,7 +769,7 @@ watch([queryDate, startTime, endTime], () => {
 })
 
 watch(selectedRoomId, () => {
-  loadSeatMap()
+  Promise.all([loadSeatMap(), loadPeakAdvice()])
 })
 
 watch([filterWindow, filterPower, filterLamp], () => {
@@ -806,12 +778,6 @@ watch([filterWindow, filterPower, filterLamp], () => {
 
 onMounted(async () => {
   await loadAllData()
-  try {
-    const nRes = await api.listNotices(4)
-    notices.value = nRes.data || []
-  } catch {
-    notices.value = []
-  }
   timer = setInterval(() => { nowTick.value = Date.now() }, 1000)
   pollTimer = setInterval(() => { loadAllData() }, 30000)
 })
@@ -824,35 +790,35 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .active-banner {
-  padding: 12px 16px;
-  margin-bottom: 14px;
+  padding: 12px 18px;
+  margin-bottom: 16px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   border-left: 4px solid var(--brand);
 }
 .ab-left {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
+}
+.ab-seat {
+  font-size: 15.5px;
 }
 .ab-time {
-  font-size: 13px;
+  font-size: 14px;
   color: var(--text-secondary);
 }
 .ab-countdown {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12.5px;
+  gap: 5px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--pending);
-  background: var(--pending-soft);
-  padding: 2px 8px;
-  border-radius: 4px;
 }
 .ab-actions {
   display: flex;
@@ -860,220 +826,237 @@ onBeforeUnmount(() => {
   gap: 8px;
 }
 
-.room-tabs {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 12px;
-  margin-bottom: 14px;
+.room-strip {
+  border-bottom: 1px solid var(--border-strong);
+  margin-bottom: 18px;
 }
-.room-tab {
-  text-align: left;
-  padding: 12px 14px;
-  cursor: pointer;
-  transition: border-color 0.15s, background 0.15s;
-}
-.room-tab:hover {
-  border-color: var(--brand-border);
-}
-.room-tab.active {
-  border-color: var(--brand);
-  background: var(--brand-soft);
-}
-.rt-top {
+.room-nav-tabs {
   display: flex;
-  justify-content: space-between;
-  align-items: baseline;
   gap: 6px;
+  overflow-x: auto;
 }
-.rt-name {
-  font-weight: 600;
-  font-size: 14px;
+.room-nav-btn {
+  background: none;
+  border: none;
+  border-bottom: 3px solid transparent;
+  padding: 10px 18px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  transition: color 0.15s, border-color 0.15s;
+}
+.room-nav-btn:hover {
   color: var(--text-primary);
 }
-.rt-floor {
-  font-size: 11.5px;
+.room-nav-btn.active {
+  color: var(--brand);
+  border-bottom-color: var(--brand);
+}
+.rnb-name {
+  font-size: 15.5px;
+  font-weight: 600;
+}
+.rnb-free {
+  font-size: 13px;
   color: var(--text-muted);
 }
-.rt-nums {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 8px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-.rt-free strong {
+.room-nav-btn.active .rnb-free {
   color: var(--brand);
-  font-size: 14px;
-}
-.rt-bar {
-  margin-top: 6px;
-  height: 4px;
-  background: #dde4df;
-  border-radius: 2px;
-  overflow: hidden;
-}
-.rt-fill {
-  height: 100%;
-  background: var(--brand);
+  font-weight: 600;
 }
 
 .workspace-grid {
   display: grid;
-  grid-template-columns: 1.75fr 1fr;
-  gap: 16px;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 20px;
   align-items: start;
 }
 .ws-main, .ws-side {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 18px;
 }
 
-.filter-card {
-  padding: 14px 16px;
+.stage-card {
+  overflow: hidden;
 }
-.filter-row {
+.stage-toolbar {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--border);
+  background: #fafbf9;
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 12px;
 }
-.date-pills, .preset-pills {
+.st-group {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.seg-group {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #fff;
+}
+.seg-btn {
+  border: none;
+  background: none;
+  padding: 6px 13px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  border-right: 1px solid var(--border);
+}
+.seg-btn:last-child {
+  border-right: none;
+}
+.seg-btn.active {
+  background: var(--brand);
+  color: #fff;
+  font-weight: 600;
+}
+.time-range-inline {
+  display: inline-flex;
+  align-items: center;
   gap: 6px;
 }
-.pill-btn {
-  padding: 5px 11px;
-  border-radius: 5px;
-  border: 1px solid var(--border-strong);
-  background: #fff;
+.time-select {
+  width: 94px;
+  padding: 5px 8px;
+  height: 33px;
+  font-size: 13.5px;
+}
+.preset-links {
+  display: inline-flex;
+  gap: 4px;
+}
+.link-btn {
+  border: none;
+  background: none;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
+  padding: 4px 8px;
+  border-radius: 4px;
   cursor: pointer;
 }
-.pill-btn.active {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: #fff;
-  font-weight: 500;
+.link-btn:hover, .link-btn.active {
+  color: var(--brand);
+  background: var(--brand-soft);
+  font-weight: 600;
 }
-
-.timeline-selector {
-  border-top: 1px solid var(--border);
-  padding-top: 12px;
-}
-.tl-head {
+.attr-checks {
   display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-.tl-title {
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-.attr-filters {
-  display: flex;
-  gap: 12px;
+  gap: 14px;
 }
 .chk-label {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12.5px;
+  gap: 5px;
+  font-size: 13.5px;
   color: var(--text-secondary);
   cursor: pointer;
 }
-.tl-track {
-  display: grid;
-  grid-template-columns: repeat(31, 1fr);
-  gap: 2px;
+
+.peak-shift-bar {
+  padding: 10px 20px;
+  background: var(--warn-soft);
+  border-bottom: 1px solid #ecd4a8;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+  color: #784908;
 }
-.tl-slot {
-  height: 26px;
-  border: 1px solid var(--border);
-  border-radius: 3px;
-  background: #fafbf9;
-  cursor: pointer;
-  position: relative;
-  padding: 0;
-}
-.tl-slot.selected {
-  background: var(--brand-soft);
-  border-color: var(--brand-border);
-}
-.tl-slot.edge {
-  background: var(--brand);
-  border-color: var(--brand);
-  color: #fff;
-}
-.tl-slot.busy {
-  background: #e1e4e2;
-  border-color: #c5cbc7;
-}
-.tl-label {
-  font-size: 10px;
-  color: inherit;
-  opacity: 0.8;
+.ps-text {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
+.map-head {
+  padding: 18px 22px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 12px;
+}
+.room-heading {
+  margin: 0;
+  font-size: 21px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.room-sub {
+  margin: 4px 0 0;
+  font-size: 13.5px;
+  color: var(--text-muted);
+}
 .legend-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  font-size: 12px;
+  gap: 13px;
+  font-size: 13px;
   color: var(--text-secondary);
 }
 .lg {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 .dot {
-  width: 10px;
-  height: 10px;
-  border-radius: 3px;
+  width: 11px;
+  height: 11px;
+  border-radius: 2px;
   display: inline-block;
 }
-.dot-free { background: var(--brand-soft); border: 1px solid var(--brand); }
-.dot-mine { background: var(--mine-soft); border: 1px solid var(--mine); }
-.dot-use { background: var(--occupied-bg); border: 1px solid #95a49c; }
-.dot-leave { background: var(--warn-soft); border: 1px solid var(--warn); }
-.dot-pend { background: var(--pending-soft); border: 1px solid var(--pending); }
-.dot-maint { background: var(--maint-bg); border: 1px dashed #9da6a1; }
+.dot-free { background: #f2faf6; border: 1.5px solid var(--brand); }
+.dot-mine { background: var(--mine-soft); border: 1.5px solid var(--mine); }
+.dot-use { background: var(--occupied-bg); border: 1.5px solid #8c9c94; }
+.dot-leave { background: var(--warn-soft); border: 1.5px solid var(--warn); }
+.dot-pend { background: var(--pending-soft); border: 1.5px solid var(--pending); }
+.dot-maint { background: var(--maint-bg); border: 1.5px dashed #939d97; }
 
+.map-canvas {
+  padding: 4px 22px 22px;
+}
 .floor-plan {
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: #fafbf9;
+  background: #f9faf8;
   overflow: hidden;
 }
 .window-strip {
-  background: #e7f1ec;
+  background: #e6f0eb;
   color: var(--brand);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   text-align: center;
-  padding: 6px;
-  border-bottom: 1px solid #cde0d7;
-  letter-spacing: 1px;
+  padding: 7px;
+  border-bottom: 1px solid #cce0d5;
 }
 .plan-body {
-  padding: 16px;
+  padding: 20px;
   overflow-x: auto;
 }
 .seat-grid {
   display: grid;
-  gap: 10px;
+  gap: 12px;
 }
 .seat-tile {
   border: 1px solid var(--border-strong);
   border-radius: 7px;
-  padding: 9px 10px;
+  padding: 12px 13px;
   background: #fff;
   text-align: left;
   cursor: pointer;
@@ -1094,15 +1077,15 @@ onBeforeUnmount(() => {
 .seat-tile.st-in_use {
   background: var(--occupied-bg);
   color: var(--occupied-text);
-  border-color: #c8d1cc;
+  border-color: #c5cfc9;
 }
 .seat-tile.st-temp_leave {
   background: var(--warn-soft);
-  border-color: #e4c082;
+  border-color: #e2be80;
 }
 .seat-tile.st-pending_checkin {
   background: var(--pending-soft);
-  border-color: #e4b59a;
+  border-color: #e2b296;
 }
 .seat-tile.st-maintenance {
   background: var(--maint-bg);
@@ -1114,174 +1097,125 @@ onBeforeUnmount(() => {
   outline-offset: 1px;
 }
 .seat-tile.dimmed {
-  opacity: 0.35;
+  opacity: 0.3;
 }
-.st-head {
+.st-top {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: baseline;
 }
 .st-no {
   font-weight: 700;
-  font-size: 14px;
+  font-size: 16px;
 }
-.st-badge {
-  font-size: 11px;
-  padding: 1px 5px;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.72);
+.st-state {
+  font-size: 12.5px;
+  color: var(--text-secondary);
 }
-.st-icons {
-  display: flex;
-  gap: 5px;
-  margin-top: 6px;
-  min-height: 14px;
-  color: var(--brand);
-}
-.st-zone {
-  font-size: 11px;
+.st-equip {
+  margin-top: 7px;
+  font-size: 12.5px;
   color: var(--text-muted);
-  margin-top: 3px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+.seat-tile.st-available .st-equip {
+  color: var(--brand);
 }
 .corridor-strip {
   border-top: 1px dashed var(--border-strong);
-  padding: 7px;
+  padding: 8px;
   text-align: center;
-  font-size: 12px;
+  font-size: 13px;
   color: var(--text-muted);
-  background: #f2f4f1;
+  background: #f1f3f0;
 }
 
-.detail-meta {
+.detail-rows {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  font-size: 13px;
-  color: var(--text-secondary);
+  gap: 10px;
+  font-size: 14px;
 }
-.tag-list {
-  display: inline-flex;
-  gap: 5px;
-  flex-wrap: wrap;
+.d-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.d-key {
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 .day-slots-box {
-  margin-top: 14px;
-  padding: 10px 12px;
+  margin-top: 16px;
+  padding: 12px 14px;
   border-radius: 6px;
   background: var(--bg-subtle);
 }
 .ds-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   margin-bottom: 6px;
 }
 .ds-list {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 6px;
 }
 .ds-item {
   display: flex;
   justify-content: space-between;
-  font-size: 12.5px;
+  font-size: 13.5px;
 }
-.detail-actions {
-  margin-top: 14px;
+.empty-hint {
+  padding: 18px 4px;
+  color: var(--text-muted);
+  font-size: 13.5px;
 }
 
-.profile-summary {
-  font-size: 12px;
-  color: var(--text-secondary);
-  background: var(--bg-subtle);
-  padding: 8px 10px;
-  border-radius: 6px;
-  margin-bottom: 10px;
-}
 .rec-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 .rec-item {
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 10px 12px;
-  background: #fafbf9;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 12px;
+}
+.rec-item:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
 }
 .rec-top {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: baseline;
   gap: 8px;
 }
-.rec-floor {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-left: 6px;
+.rec-seat {
+  font-size: 15px;
 }
-.match-score {
-  font-size: 12px;
+.rec-basis {
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--brand);
-  background: var(--brand-soft);
-  padding: 2px 7px;
-  border-radius: 4px;
 }
 .rec-reason {
-  margin: 6px 0 8px;
-  font-size: 12.5px;
+  margin: 6px 0 9px;
+  font-size: 13.5px;
   color: var(--text-secondary);
+  line-height: 1.55;
 }
 .rec-foot {
   display: flex;
   justify-content: space-between;
   align-items: center;
 }
-.rec-tags {
-  display: flex;
-  gap: 4px;
-}
-
-.notice-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.notice-item {
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
-}
-.notice-item:last-child {
-  border-bottom: none;
-  padding-bottom: 0;
-}
-.ni-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.ni-title {
-  font-size: 13.5px;
-}
-.ni-content {
-  margin: 4px 0 0;
+.rec-equip {
   font-size: 12.5px;
-  color: var(--text-secondary);
+  color: var(--text-muted);
 }
 
 @media (max-width: 1080px) {
-  .room-tabs {
-    grid-template-columns: repeat(2, 1fr);
-  }
   .workspace-grid {
-    grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 600px) {
-  .room-tabs {
     grid-template-columns: 1fr;
   }
 }

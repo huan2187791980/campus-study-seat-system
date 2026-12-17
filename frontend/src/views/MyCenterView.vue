@@ -2,13 +2,13 @@
   <main class="page-container">
     <div class="tabs">
       <button class="tab-btn" :class="{ active: tab === 'reservations' }" @click="tab = 'reservations'">
-        我的预约记录 ({{ reservations.length }})
+        预约记录 ({{ reservations.length }})
       </button>
       <button class="tab-btn" :class="{ active: tab === 'waitlist' }" @click="tab = 'waitlist'">
-        满座候补队列 ({{ waitlists.length }})
+        满座候补 ({{ waitlists.length }})
       </button>
       <button class="tab-btn" :class="{ active: tab === 'credit' }" @click="tab = 'credit'">
-        信用分与申诉记录
+        信用分与违约申诉
       </button>
     </div>
 
@@ -16,11 +16,11 @@
     <section v-if="tab === 'reservations'" class="card">
       <div class="card-header">
         <h2 class="card-title">
-          <CalendarCheck :size="16" :stroke-width="1.8" />
-          <span>预约历史与状态操作</span>
+          <CalendarCheck :size="17" :stroke-width="1.8" />
+          <span>我的座位预约与生命周期操作</span>
         </h2>
         <div style="display: flex; gap: 8px; align-items: center;">
-          <select v-model="statusFilter" class="select" style="width: 150px;" @change="loadReservations">
+          <select v-model="statusFilter" class="select" style="width: 155px;" @change="loadReservations">
             <option value="">全部状态</option>
             <option value="PENDING_CHECKIN">待签到</option>
             <option value="IN_USE">使用中</option>
@@ -39,12 +39,12 @@
           <table class="data-table">
             <thead>
               <tr>
-                <th>预约单号</th>
+                <th>单号</th>
                 <th>自习室与座位</th>
                 <th>日期与时段</th>
-                <th>来源</th>
+                <th>调度渠道</th>
                 <th>状态</th>
-                <th>备注说明</th>
+                <th>记录说明</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -53,9 +53,9 @@
                 <td><code>{{ r.reservationNo }}</code></td>
                 <td><strong>{{ r.roomName }}</strong> · {{ r.seatNo }}</td>
                 <td>{{ r.reserveDate }} {{ fmtTime(r.startTime) }}–{{ fmtTime(r.endTime) }}</td>
-                <td><span class="badge badge-gray">{{ sourceLabel(r.source) }}</span></td>
-                <td><span class="badge" :class="statusClass(r.status)">{{ statusLabel(r.status) }}</span></td>
-                <td style="max-width: 220px; color: var(--text-secondary);">{{ r.remark || '-' }}</td>
+                <td style="color: var(--text-secondary);">{{ sourceLabel(r.source) }}</td>
+                <td><span class="status-tag" :class="statusClass(r.status)">{{ statusLabel(r.status) }}</span></td>
+                <td style="max-width: 240px; color: var(--text-secondary);">{{ r.remark || '-' }}</td>
                 <td>
                   <div class="op-btns">
                     <button v-if="['PENDING_CHECKIN','IN_USE','TEMP_LEAVE'].includes(r.status)" class="btn btn-sm" @click="openQr(r)">签到码</button>
@@ -70,7 +70,7 @@
                       class="btn btn-sm"
                       @click="openAppealModal(r)"
                     >
-                      违约申诉
+                      提交申诉
                     </button>
                   </div>
                 </td>
@@ -78,7 +78,7 @@
             </tbody>
           </table>
         </div>
-        <div v-else class="empty-state">暂无符合条件的预约记录，可前往选座工作台预约座位。</div>
+        <div v-else class="empty-state">暂无符合筛选条件的预约记录。</div>
       </div>
     </section>
 
@@ -86,8 +86,8 @@
     <section v-if="tab === 'waitlist'" class="card">
       <div class="card-header">
         <h2 class="card-title">
-          <Clock :size="16" :stroke-width="1.8" />
-          <span>我的候补队列与自动补位通知</span>
+          <Clock :size="17" :stroke-width="1.8" />
+          <span>满座候补与自动递补通知</span>
         </h2>
         <button class="btn btn-sm" @click="loadWaitlists">刷新</button>
       </div>
@@ -97,11 +97,11 @@
             <thead>
               <tr>
                 <th>目标自习室</th>
-                <th>指定座位</th>
+                <th>目标座位</th>
                 <th>日期与时段</th>
-                <th>偏好要求</th>
+                <th>设施要求</th>
                 <th>状态</th>
-                <th>补位座位 / 确认截止</th>
+                <th>分配座位 / 确认截止</th>
                 <th>操作</th>
               </tr>
             </thead>
@@ -110,12 +110,10 @@
                 <td>{{ w.roomName }}</td>
                 <td>{{ w.targetSeatNo || '同室任意匹配座' }}</td>
                 <td>{{ w.reserveDate }} {{ fmtTime(w.startTime) }}–{{ fmtTime(w.endTime) }}</td>
-                <td>
-                  <span v-if="w.preferWindow" class="badge badge-gray" style="margin-right: 4px;">靠窗</span>
-                  <span v-if="w.preferPower" class="badge badge-gray">电源</span>
-                  <span v-if="!w.preferWindow && !w.preferPower">-</span>
+                <td style="color: var(--text-secondary);">
+                  {{ [w.preferWindow ? '靠窗' : '', w.preferPower ? '电源' : ''].filter(Boolean).join(' · ') || '不限' }}
                 </td>
-                <td><span class="badge" :class="waitClass(w.status)">{{ waitLabel(w.status) }}</span></td>
+                <td><span class="status-tag" :class="waitClass(w.status)">{{ waitLabel(w.status) }}</span></td>
                 <td>
                   <span v-if="w.offeredSeatNo">{{ w.offeredSeatNo }}（截止 {{ w.offerDeadline }}）</span>
                   <span v-else>-</span>
@@ -130,7 +128,7 @@
             </tbody>
           </table>
         </div>
-        <div v-else class="empty-state">当前没有候补记录。在选座工作台遇到已占用座位时，可点击加入候补。</div>
+        <div v-else class="empty-state">当前无候补记录；在空间调度台点选已占用座位可加入候补队列。</div>
       </div>
     </section>
 
@@ -139,8 +137,8 @@
       <div class="card">
         <div class="card-header">
           <h2 class="card-title">
-            <ShieldCheck :size="16" :stroke-width="1.8" />
-            <span>个人信用概览与预约权限</span>
+            <ShieldCheck :size="17" :stroke-width="1.8" />
+            <span>信用分级状态与预约额度</span>
           </h2>
         </div>
         <div class="card-body" v-if="creditSummary">
@@ -149,33 +147,34 @@
               {{ creditSummary.creditScore }}
             </div>
             <div>
-              <span class="badge" :class="creditSummary.restricted ? 'badge-danger' : 'badge-green'">
+              <div style="font-weight: 600; font-size: 15.5px;">
                 {{ creditSummary.levelLabel }}
-              </span>
-              <p class="helper-text" style="margin-top: 6px;">
-                当前权限：最多提前 {{ creditSummary.allowedAdvanceDays }} 天预约 · 单次最长 {{ creditSummary.allowedSingleHours }} 小时 · 当日上限 {{ creditSummary.allowedDailyHours }} 小时
+                <span v-if="creditSummary.restricted" style="color: var(--danger); font-size: 13.5px;">（已触发低信用限权）</span>
+              </div>
+              <p class="helper-text" style="margin-top: 6px; font-size: 13.5px;">
+                可提前 {{ creditSummary.allowedAdvanceDays }} 天预约 · 单次上限 {{ creditSummary.allowedSingleHours }} 小时 · 单日累计上限 {{ creditSummary.allowedDailyHours }} 小时
               </p>
             </div>
           </div>
 
           <div class="pref-box">
-            <label class="form-label">常用座位偏好标签（用于冷启动推荐）</label>
+            <label class="form-label">冷启动座位偏好设置（逗号分隔）</label>
             <div style="display: flex; gap: 8px;">
               <input v-model="preferTags" class="input" placeholder="如：靠窗,电源,安静区" />
               <button class="btn btn-primary btn-sm" @click="savePreferTags">保存</button>
             </div>
           </div>
 
-          <h4 class="sub-h4">申诉进度</h4>
+          <h4 class="sub-h4">违约申诉处理记录</h4>
           <div v-if="creditSummary.appeals && creditSummary.appeals.length" class="appeal-list">
             <div v-for="a in creditSummary.appeals" :key="a.id" class="appeal-item">
               <div class="ai-head">
                 <strong>{{ a.roomName }} {{ a.seatNo }} · {{ a.reservationNo }}</strong>
-                <span class="badge" :class="appealClass(a.status)">{{ appealLabel(a.status) }}</span>
+                <span class="status-tag" :class="appealClass(a.status)">{{ appealLabel(a.status) }}</span>
               </div>
-              <p class="ai-reason">申诉理由：{{ a.reason }}</p>
+              <p class="ai-reason">申诉说明：{{ a.reason }}</p>
               <div v-if="a.reviewComment" class="ai-reply">
-                审核意见：{{ a.reviewComment }}
+                审核回复：{{ a.reviewComment }}
                 <span v-if="a.restorePoints > 0">（已返还 +{{ a.restorePoints }} 分）</span>
               </div>
             </div>
@@ -186,7 +185,7 @@
 
       <div class="card">
         <div class="card-header">
-          <h3 class="card-title">信用分变动明细</h3>
+          <h3 class="card-title">信用分变动流水</h3>
         </div>
         <div class="card-body">
           <div v-if="creditSummary?.logs?.length" class="table-wrap">
@@ -194,15 +193,15 @@
               <thead>
                 <tr>
                   <th>时间</th>
-                  <th>变动</th>
-                  <th>变动后</th>
-                  <th>说明</th>
+                  <th>分值变动</th>
+                  <th>结余</th>
+                  <th>变动原因</th>
                 </tr>
               </thead>
               <tbody>
                 <tr v-for="l in creditSummary.logs" :key="l.id">
                   <td style="white-space: nowrap;">{{ l.createdAt }}</td>
-                  <td :style="{ color: l.changeAmount >= 0 ? 'var(--brand)' : 'var(--danger)', fontWeight: 600 }">
+                  <td :style="{ color: l.changeAmount >= 0 ? 'var(--brand)' : 'var(--danger)', fontWeight: 700 }">
                     {{ l.changeAmount >= 0 ? '+' + l.changeAmount : l.changeAmount }}
                   </td>
                   <td>{{ l.balanceAfter }}</td>
@@ -220,22 +219,22 @@
     <div v-if="appealModal.open" class="modal-mask" @click.self="appealModal.open = false">
       <div class="modal-box">
         <div class="modal-header">
-          <span>提交违约申诉 · {{ appealModal.reservation?.seatNo }}</span>
+          <span>提交违约申诉 · {{ appealModal.reservation?.seatNo }} 座</span>
         </div>
         <div class="modal-body">
           <div class="form-group">
-            <label class="form-label">违约单号</label>
+            <label class="form-label">关联违约单号</label>
             <input class="input" :value="appealModal.reservation?.reservationNo" disabled />
           </div>
           <div class="form-group">
-            <label class="form-label">申诉理由（请说明客观情况，至少 6 个字）</label>
-            <textarea v-model.trim="appealModal.reason" class="textarea" rows="4" placeholder="例如：实验课临时延误导致晚到几分钟..."></textarea>
+            <label class="form-label">申诉原因说明（至少 6 个字）</label>
+            <textarea v-model.trim="appealModal.reason" class="textarea" rows="4" placeholder="请如实填写课程调整、闸机故障等客观情况..."></textarea>
           </div>
         </div>
         <div class="modal-footer">
           <button class="btn" @click="appealModal.open = false">取消</button>
           <button class="btn btn-primary" :disabled="appealModal.submitting" @click="submitAppeal">
-            {{ appealModal.submitting ? '提交中...' : '提交申诉' }}
+            {{ appealModal.submitting ? '提交中...' : '提交审核' }}
           </button>
         </div>
       </div>
@@ -266,7 +265,7 @@ const appealModal = reactive({ open: false, reservation: null, reason: '', submi
 function fmtTime(t) { return t ? String(t).slice(0, 5) : '' }
 
 function sourceLabel(s) {
-  const m = { MANUAL: '手动选座', RECOMMEND: '智能推荐', NLP: '自然语言', WAITLIST: '候补转正' }
+  const m = { MANUAL: '平面图选座', RECOMMEND: '偏好推荐', NLP: '自然语言/排程', WAITLIST: '候补递补' }
   return m[s] || s
 }
 
@@ -280,22 +279,22 @@ function statusLabel(s) {
 }
 
 function statusClass(s) {
-  if (s === 'IN_USE' || s === 'COMPLETED') return 'badge-green'
-  if (s === 'PENDING_CHECKIN') return 'badge-pending'
-  if (s === 'TEMP_LEAVE') return 'badge-warn'
-  if (s.includes('VIOLATION')) return 'badge-danger'
-  return 'badge-gray'
+  if (s === 'IN_USE' || s === 'COMPLETED') return 'st-green'
+  if (s === 'PENDING_CHECKIN') return 'st-pending'
+  if (s === 'TEMP_LEAVE') return 'st-warn'
+  if (s.includes('VIOLATION')) return 'st-danger'
+  return 'st-gray'
 }
 
 function waitLabel(s) {
-  const m = { WAITING: '排队中', OFFERED: '已匹配待确认', CONFIRMED: '已转正', EXPIRED: '已超时', CANCELLED: '已取消' }
+  const m = { WAITING: '排队中', OFFERED: '待确认递补', CONFIRMED: '已转正', EXPIRED: '已过期', CANCELLED: '已退出' }
   return m[s] || s
 }
 
 function waitClass(s) {
-  if (s === 'OFFERED') return 'badge-pending'
-  if (s === 'CONFIRMED') return 'badge-green'
-  return 'badge-gray'
+  if (s === 'OFFERED') return 'st-pending'
+  if (s === 'CONFIRMED') return 'st-green'
+  return 'st-gray'
 }
 
 function appealLabel(s) {
@@ -303,9 +302,9 @@ function appealLabel(s) {
 }
 
 function appealClass(s) {
-  if (s === 'APPROVED') return 'badge-green'
-  if (s === 'REJECTED') return 'badge-danger'
-  return 'badge-warn'
+  if (s === 'APPROVED') return 'st-green'
+  if (s === 'REJECTED') return 'st-danger'
+  return 'st-warn'
 }
 
 function openQr(r) {
@@ -356,7 +355,7 @@ async function doAction(type, r) {
       const ok = await askConfirm({ title: '确认取消预约', message: `确认取消 ${r.roomName} ${r.seatNo} 预约吗？`, danger: true })
       if (!ok) return
       await api.cancelReservation(r.id)
-      showToast('已取消预约')
+      showToast('预约已取消')
     } else if (type === 'checkout') {
       const ok = await askConfirm({ title: '确认签退', message: `确认签退并释放 ${r.roomName} ${r.seatNo} 座位吗？`, danger: true })
       if (!ok) return
@@ -389,7 +388,7 @@ async function submitAppeal() {
   appealModal.submitting = true
   try {
     await api.submitAppeal({ reservationId: appealModal.reservation.id, reason: appealModal.reason })
-    showToast('申诉已提交，请等待管理员审核')
+    showToast('申诉已提交，等待管理员审核')
     appealModal.open = false
     await loadCredit()
     tab.value = 'credit'
@@ -425,7 +424,7 @@ async function savePreferTags() {
   try {
     await api.updatePreferences(preferTags.value)
     await refreshProfile()
-    showToast('偏好标签已保存')
+    showToast('偏好设置已保存')
   } catch (e) {
     showToast(e.message, 'error')
   }
@@ -440,22 +439,22 @@ onMounted(async () => {
 .op-btns {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
 }
 .credit-grid {
   display: grid;
-  grid-template-columns: 1fr 1.25fr;
-  gap: 16px;
+  grid-template-columns: 1fr 1.3fr;
+  gap: 18px;
 }
 .credit-hero {
   display: flex;
   align-items: center;
-  gap: 16px;
-  padding-bottom: 14px;
+  gap: 18px;
+  padding-bottom: 16px;
   border-bottom: 1px solid var(--border);
 }
 .score-num {
-  font-size: 40px;
+  font-size: 44px;
   font-weight: 700;
   color: var(--brand);
   line-height: 1;
@@ -464,21 +463,21 @@ onMounted(async () => {
   color: var(--danger);
 }
 .pref-box {
-  margin-top: 14px;
-  padding-bottom: 14px;
+  margin-top: 16px;
+  padding-bottom: 16px;
   border-bottom: 1px solid var(--border);
 }
 .sub-h4 {
-  margin: 14px 0 8px;
-  font-size: 13.5px;
+  margin: 16px 0 10px;
+  font-size: 14.5px;
 }
 .appeal-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
 }
 .appeal-item {
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 7px;
   background: #fafbf9;
@@ -487,11 +486,11 @@ onMounted(async () => {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  font-size: 13px;
+  font-size: 14px;
 }
 .ai-reason, .ai-reply {
   margin: 6px 0 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   color: var(--text-secondary);
 }
 .ai-reply {
