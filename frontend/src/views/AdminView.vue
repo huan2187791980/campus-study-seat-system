@@ -341,8 +341,8 @@ function renderCharts() {
     const tr = analytics.value.dailyTrend || []
     trendChart.setOption({
       tooltip: { trigger: 'axis' },
-      legend: { bottom: 0, textStyle: { fontSize: 12 } },
-      grid: { left: 36, right: 16, top: 18, bottom: 36 },
+      legend: { bottom: 2, textStyle: { fontSize: 12 } },
+      grid: { left: 36, right: 16, top: 18, bottom: 52 },
       xAxis: { type: 'category', data: tr.map((d) => d.dayLabel) },
       yAxis: { type: 'value', splitLine: { lineStyle: { color: '#eef1ee' } } },
       series: [
@@ -356,8 +356,8 @@ function renderCharts() {
     const rs = analytics.value.roomStats || []
     roomChart.setOption({
       tooltip: { trigger: 'axis' },
-      legend: { bottom: 0, textStyle: { fontSize: 12 } },
-      grid: { left: 40, right: 16, top: 18, bottom: 36 },
+      legend: { bottom: 2, textStyle: { fontSize: 12 } },
+      grid: { left: 40, right: 16, top: 18, bottom: 52 },
       xAxis: { type: 'category', data: rs.map((r) => r.roomCode + '室') },
       yAxis: { type: 'value', splitLine: { lineStyle: { color: '#eef1ee' } } },
       series: [

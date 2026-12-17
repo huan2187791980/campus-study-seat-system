@@ -427,8 +427,8 @@ table.data-table tbody tr:hover {
 
 .toast-stack {
   position: fixed;
-  top: 70px;
-  right: 20px;
+  bottom: 24px;
+  right: 24px;
   z-index: 120;
   display: flex;
   flex-direction: column;
