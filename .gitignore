@@ -1,0 +1,19 @@
+# Build outputs & dependencies
+backend/target/
+frontend/node_modules/
+frontend/dist/
+*.log
+*.class
+*.jar
+*.war
+
+# IDE & OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Local env overrides
+.env.local
+backend/src/main/resources/application-local.yml
