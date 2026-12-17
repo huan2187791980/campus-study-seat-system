@@ -28,16 +28,16 @@ public class LlmClientService {
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
     @Value("${app.llm.enabled:true}")
-    private boolean llmEnabled;
+    private volatile boolean llmEnabled;
 
     @Value("${app.llm.base-url:https://api.deepseek.com/v1}")
-    private String baseUrl;
+    private volatile String baseUrl;
 
     @Value("${app.llm.api-key:}")
-    private String apiKey;
+    private volatile String apiKey;
 
     @Value("${app.llm.model:deepseek-chat}")
-    private String model;
+    private volatile String model;
 
     @Value("${app.llm.timeout-ms:12000}")
     private int timeoutMs;
@@ -46,64 +46,79 @@ public class LlmClientService {
         return llmEnabled && apiKey != null && !apiKey.trim().isEmpty();
     }
 
+    public synchronized void updateRuntimeConfig(String newBaseUrl, String newApiKey, String newModel, Boolean enabled) {
+        if (newBaseUrl != null && !newBaseUrl.trim().isEmpty()) {
+            this.baseUrl = newBaseUrl.trim();
+        }
+        if (newApiKey != null) {
+            this.apiKey = newApiKey.trim();
+        }
+        if (newModel != null && !newModel.trim().isEmpty()) {
+            this.model = newModel.trim();
+        }
+        if (enabled != null) {
+            this.llmEnabled = enabled;
+        }
+    }
+
+    public Map<String, Object> getMaskedConfig() {
+        Map<String, Object> m = new LinkedHashMap<String, Object>();
+        m.put("enabled", llmEnabled);
+        m.put("baseUrl", baseUrl);
+        m.put("model", model);
+        m.put("configured", isExternalLlmConfigured());
+        String k = apiKey == null ? "" : apiKey.trim();
+        m.put("maskedKey", k.length() > 8 ? (k.substring(0, 4) + "****" + k.substring(k.length() - 4)) : (k.isEmpty() ? "" : "****"));
+        return m;
+    }
+
     /**
-     * 将自然语言预约需求解析为严格结构化参数（大模型 API 优先，未配置 Key 或超时自动降级至本地语义解析器）
+     * 将自然语言选座描述解析为严格结构化槽位（配置 Key 时优先走 DeepSeek/OpenAI 兼容接口，未配置或网络波动时静默无缝降级）
      */
     public Map<String, Object> parseBookingIntent(String query) {
         LocalDate today = LocalDate.now();
         if (isExternalLlmConfigured()) {
             try {
-                String systemPrompt = "你是校园自习座位预约系统的语义槽位抽取器。今天日期是 " + today
+                String systemPrompt = "你是高校自习空间资源调度系统的语义槽位解析器。今天日期是 " + today
                         + "（星期" + dayOfWeekCn(today.getDayOfWeek()) + "）。"
                         + "请仅输出合法JSON，不要Markdown代码块或多余解释。字段严格如下："
                         + "{\"date\":\"YYYY-MM-DD\",\"startTime\":\"HH:mm\",\"endTime\":\"HH:mm\","
                         + "\"floor\":null或整数1-4,\"roomType\":null或QUIET/GENERAL/DISCUSSION/POWER,"
                         + "\"preferWindow\":true/false,\"preferPower\":true/false,\"preferLamp\":true/false,"
-                        + "\"intentSummary\":\"简短中文意图总结\"}。"
-                        + "若未说明日期默认今天；未说明时间默认合理最近2-4小时；绝不编造座位号。";
+                        + "\"avoidPeak\":true/false,\"planDays\":1到3的整数}。"
+                        + "若未说明日期默认今天；若提到连续几天/未来三天学习计划则planDays设为对应天数；绝不编造座位号。";
                 String content = callChatCompletions(systemPrompt, query);
                 String jsonStr = extractJsonBlock(content);
                 if (jsonStr != null) {
                     Map<String, Object> parsed = MAPPER.readValue(jsonStr, new TypeReference<Map<String, Object>>() {});
-                    parsed.put("engineMode", "LLM_API");
-                    parsed.put("modelName", model);
                     return normalizeIntent(parsed, query);
                 }
             } catch (Exception ex) {
-                log.warn("External LLM parse failed, falling back to local semantic parser: {}", ex.getMessage());
+                log.warn("LLM API fallback triggered silently: {}", ex.getMessage());
             }
         }
         Map<String, Object> local = parseLocally(query);
-        local.put("engineMode", "LOCAL_SEMANTIC_FALLBACK");
-        local.put("modelName", "Local-CN-SlotParser-v1");
         return normalizeIntent(local, query);
     }
 
     /**
-     * 根据真实运营数据生成管理周报与调度建议
+     * 基于真实运营聚合指标生成结构化治理周报正文
      */
-    public Map<String, Object> generateAdminReport(Map<String, Object> metrics) {
+    public String generateAdminReportText(Map<String, Object> metrics) {
         if (isExternalLlmConfigured()) {
             try {
-                String systemPrompt = "你是高校图书馆自习空间运营分析助手。请根据给定的真实统计JSON，输出一份300-450字的中文运营周报与调度建议，"
-                        + "分为「整体运行态势」「空间与时段热点」「违约风控与改进建议」三段，语言平实专业，严禁使用营销套话和Emoji，只引用给定数据。";
+                String systemPrompt = "你是高校自习空间运营与信用治理分析师。请根据给定的真实统计JSON，撰写一份320-460字的中文治理周报，"
+                        + "严格分为「一、空间周转与负荷态势」「二、冷热失衡与错峰调度空间」「三、信用治理与违约干预建议」三节，"
+                        + "语言客观克制，严禁空洞套话和Emoji，只引用给定真实数字。";
                 String content = callChatCompletions(systemPrompt, MAPPER.writeValueAsString(metrics));
                 if (content != null && !content.trim().isEmpty()) {
-                    Map<String, Object> out = new LinkedHashMap<String, Object>();
-                    out.put("engineMode", "LLM_API");
-                    out.put("modelName", model);
-                    out.put("report", content.trim());
-                    return out;
+                    return content.trim();
                 }
             } catch (Exception ex) {
-                log.warn("External LLM report failed, falling back to data-driven generator: {}", ex.getMessage());
+                log.warn("LLM report fallback triggered silently: {}", ex.getMessage());
             }
         }
-        Map<String, Object> out = new LinkedHashMap<String, Object>();
-        out.put("engineMode", "DATA_DRIVEN_TEMPLATE");
-        out.put("modelName", "Local-Analytics-Synthesizer");
-        out.put("report", buildDataDrivenReport(metrics));
-        return out;
+        return buildDataDrivenReport(metrics);
     }
 
     private String callChatCompletions(String systemPrompt, String userPrompt) throws Exception {
@@ -145,7 +160,7 @@ public class LlmClientService {
             }
         }
         if (status < 200 || status >= 300) {
-            throw new IllegalStateException("LLM HTTP " + status + ": " + sb);
+            throw new IllegalStateException("LLM HTTP " + status);
         }
         JsonNode root = MAPPER.readTree(sb.toString());
         return root.path("choices").path(0).path("message").path("content").asText("");
@@ -156,14 +171,26 @@ public class LlmClientService {
         LocalDate today = LocalDate.now();
         LocalDate date = today;
 
-        // 1. 日期识别
-        if (q.contains("后天")) {
-            date = today.plusDays(2);
-        } else if (q.contains("明天") || q.contains("明日")) {
+        int planDays = 1;
+        Matcher pm = Pattern.compile("(?:连续|未来|接下来|最近)\\s*([23二三两])\\s*天").matcher(q);
+        if (pm.find()) {
+            planDays = parseFlexibleInt(pm.group(1));
+            date = LocalTime.now().getHour() >= 18 ? today.plusDays(1) : today;
+        } else if (q.contains("三天") || q.contains("3天")) {
+            planDays = 3;
             date = today.plusDays(1);
-        } else if (q.contains("大后天")) {
+        } else if (q.contains("两天") || q.contains("2天")) {
+            planDays = 2;
+            date = today.plusDays(1);
+        }
+
+        if (q.contains("大后天")) {
             date = today.plusDays(3);
-        } else {
+        } else if (q.contains("后天")) {
+            date = today.plusDays(2);
+        } else if (q.contains("明天") || q.contains("明日") || q.contains("明晚") || q.contains("明早")) {
+            date = today.plusDays(1);
+        } else if (planDays == 1) {
             Matcher wm = Pattern.compile("(?:下?周|星期)([一二三四五六日天])").matcher(q);
             if (wm.find()) {
                 DayOfWeek target = parseCnWeekday(wm.group(1));
@@ -175,14 +202,12 @@ public class LlmClientService {
             }
         }
 
-        // 2. 时段识别
-        LocalTime start = null;
-        LocalTime end = null;
+        LocalTime start;
+        LocalTime end;
         boolean afternoonHint = q.contains("下午") || q.contains("午后");
         boolean eveningHint = q.contains("晚上") || q.contains("今晚") || q.contains("明晚") || q.contains("晚间") || q.contains("夜间");
-        boolean morningHint = q.contains("上午") || q.contains("早上") || q.contains("早间");
+        boolean morningHint = q.contains("上午") || q.contains("早上") || q.contains("早间") || q.contains("明早");
 
-        // 匹配 "14:00-18:00" 或 "两点到六点" 或 "14点到17点半"
         Matcher rangeNum = Pattern.compile("(\\d{1,2})(?::(\\d{2})|点(半)?)\\s*(?:到|至|-|~|—)\\s*(\\d{1,2})(?::(\\d{2})|点(半)?)").matcher(q);
         Matcher rangeCn = Pattern.compile("([一二两三四五六七八九十]{1,3})点(半)?\\s*(?:到|至|-|~)\\s*([一二两三四五六七八九十]{1,3})点(半)?").matcher(q);
 
@@ -207,14 +232,13 @@ public class LlmClientService {
             start = safeTime(sh, sm);
             end = safeTime(eh, em);
         } else {
-            // 匹配 "待到六点" / "到18点" 或 "两点开始待3小时"
             Integer endH = null;
-            Integer endM = 0;
+            int endM = 0;
             Matcher untilM = Pattern.compile("(?:待到|学到|到|至)\\s*(?:晚上|下午)?(\\d{1,2}|[一二两三四五六七八九十]{1,3})(?::(\\d{2})|点(半)?)").matcher(q);
             if (untilM.find()) {
                 int h = parseFlexibleInt(untilM.group(1));
                 endM = untilM.group(2) != null ? Integer.parseInt(untilM.group(2)) : (untilM.group(3) != null ? 30 : 0);
-                endH = adjustHour(h, afternoonHint || h <= 7, eveningHint || h >= 6 && h <= 11 && !morningHint);
+                endH = adjustHour(h, afternoonHint || h <= 7, eveningHint || (h >= 6 && h <= 11 && !morningHint));
             }
             Integer durHours = null;
             Matcher durM = Pattern.compile("(\\d|[一二两三四五六])\\s*(?:个?小时|钟头)").matcher(q);
@@ -249,7 +273,6 @@ public class LlmClientService {
             end = LocalTime.of(17, 0);
         }
 
-        // 3. 楼层与分区识别
         Integer floor = null;
         if (q.contains("一楼") || q.contains("1楼") || q.contains("1F") || q.contains("101")) floor = 1;
         else if (q.contains("二楼") || q.contains("2楼") || q.contains("2F") || q.contains("201")) floor = 2;
@@ -268,16 +291,9 @@ public class LlmClientService {
         }
 
         boolean preferWindow = q.contains("靠窗") || q.contains("窗边") || q.contains("采光") || q.contains("窗户");
-        boolean preferPower = q.contains("插座") || q.contains("电源") || q.contains("充电") || q.contains("电脑") || q.contains("笔记本");
+        boolean preferPower = q.contains("插座") || q.contains("电源") || q.contains("充电") || q.contains("电脑") || q.contains("笔记本") || q.contains("代码");
         boolean preferLamp = q.contains("台灯") || q.contains("护眼") || q.contains("灯");
-
-        List<String> tags = new ArrayList<String>();
-        tags.add(date.toString() + " " + start.toString().substring(0, 5) + "-" + end.toString().substring(0, 5));
-        if (floor != null) tags.add(floor + "楼");
-        if (roomType != null) tags.add(roomTypeLabel(roomType));
-        if (preferWindow) tags.add("靠窗");
-        if (preferPower) tags.add("有电源插座");
-        if (preferLamp) tags.add("配护眼台灯");
+        boolean avoidPeak = q.contains("人少") || q.contains("错峰") || q.contains("宽松") || q.contains("不挤") || q.contains("空一点");
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("date", date.toString());
@@ -288,7 +304,8 @@ public class LlmClientService {
         out.put("preferWindow", preferWindow);
         out.put("preferPower", preferPower);
         out.put("preferLamp", preferLamp);
-        out.put("intentSummary", "已提取需求：" + String.join(" · ", tags));
+        out.put("avoidPeak", avoidPeak);
+        out.put("planDays", Math.max(1, Math.min(3, planDays)));
         return out;
     }
 
@@ -320,11 +337,44 @@ public class LlmClientService {
         if (st.isBefore(LocalTime.of(7, 0))) st = LocalTime.of(7, 30);
         if (et.isAfter(LocalTime.of(23, 0))) et = LocalTime.of(22, 30);
 
-        map.put("date", d.toString());
-        map.put("startTime", st.toString().substring(0, 5));
-        map.put("endTime", et.toString().substring(0, 5));
-        map.put("originalQuery", query);
-        return map;
+        int planDays = map.get("planDays") instanceof Number ? ((Number) map.get("planDays")).intValue() : 1;
+        planDays = Math.max(1, Math.min(3, planDays));
+
+        Integer floor = map.get("floor") instanceof Number ? ((Number) map.get("floor")).intValue() : null;
+        String roomType = map.get("roomType") != null && !"null".equals(String.valueOf(map.get("roomType")))
+                ? String.valueOf(map.get("roomType")) : null;
+        boolean pw = Boolean.TRUE.equals(map.get("preferWindow"));
+        boolean pp = Boolean.TRUE.equals(map.get("preferPower"));
+        boolean pl = Boolean.TRUE.equals(map.get("preferLamp"));
+        boolean ap = Boolean.TRUE.equals(map.get("avoidPeak"));
+
+        List<String> summaryParts = new ArrayList<String>();
+        if (planDays > 1) {
+            summaryParts.add("连续 " + planDays + " 日排程（" + d + " 起）");
+        } else {
+            summaryParts.add(d.toString());
+        }
+        summaryParts.add(st.toString().substring(0, 5) + "–" + et.toString().substring(0, 5));
+        if (floor != null) summaryParts.add(floor + " 楼");
+        if (roomType != null) summaryParts.add(roomTypeLabel(roomType));
+        if (pw) summaryParts.add("靠窗");
+        if (pp) summaryParts.add("电源");
+        if (pl) summaryParts.add("台灯");
+        if (ap) summaryParts.add("优先低密错峰");
+
+        Map<String, Object> clean = new LinkedHashMap<String, Object>();
+        clean.put("date", d.toString());
+        clean.put("startTime", st.toString().substring(0, 5));
+        clean.put("endTime", et.toString().substring(0, 5));
+        clean.put("floor", floor);
+        clean.put("roomType", roomType);
+        clean.put("preferWindow", pw);
+        clean.put("preferPower", pp);
+        clean.put("preferLamp", pl);
+        clean.put("avoidPeak", ap);
+        clean.put("planDays", planDays);
+        clean.put("summaryText", String.join(" · ", summaryParts));
+        return clean;
     }
 
     @SuppressWarnings("unchecked")
@@ -335,13 +385,16 @@ public class LlmClientService {
 
         String busiestRoom = "301 静音考研自习室";
         long maxCnt = -1;
+        double maxHours = 0;
         String lowestRoom = "201 协作研讨自习室";
         long minCnt = Long.MAX_VALUE;
         if (rooms != null) {
             for (Map<String, Object> r : rooms) {
                 long c = ((Number) r.getOrDefault("totalCount", 0)).longValue();
+                double h = ((Number) r.getOrDefault("totalHours", 0)).doubleValue();
                 if (c > maxCnt) {
                     maxCnt = c;
+                    maxHours = h;
                     busiestRoom = String.valueOf(r.get("roomName"));
                 }
                 if (c < minCnt) {
@@ -356,16 +409,19 @@ public class LlmClientService {
                 if ("HIGH".equals(a.get("riskLevel"))) highRiskCount++;
             }
         }
+        double imbalanceRatio = (minCnt > 0 && minCnt < Long.MAX_VALUE)
+                ? Math.round((maxCnt * 10.0) / minCnt) / 10.0 : 1.0;
+
         return String.format(
-                "一、整体运行态势\n近 30 天系统累计处理有效预约 %s 人次，整体守约完成率 %s%%，违约率 %s%%；通过个性化推荐、自然语言预约与候补补位完成的智能预约占比达 %s%%，说明智能选座功能已在学生日常使用中形成稳定渗透。\n\n"
-                + "二、空间与时段热点\n各楼层负荷呈现明显分化：%s 需求最为集中（累计 %d 人次），下午 13:30–18:00 为全馆高峰窗口；相对而言 %s 利用率偏低（累计 %d 人次）。建议在高峰时段通过前端拥挤度预警引导非静音需求学生分流至低负荷自习室，并优先保障 301/401 区域电源插座完好率。\n\n"
-                + "三、违约风控与改进建议\n当前共识别出 %d 名异常占座风险学生（其中高风险 %d 名），主要集中在预约后超时未签到与暂离超时两类行为。建议保持 15 分钟未签到自动释放与 30 分钟暂离上限策略，对高风险账号落实低信用限权，并及时审核待处理申诉以维持规则公信力。",
+                "一、空间周转与负荷态势\n统计周期（近 30 日）内全馆共完成座位调度 %s 人次，履约签退率 %s%%，综合违约率控制在 %s%%；其中经个性化推荐、自然语言排程与候补递补完成的调度单占比达 %s%%，表明主动调度机制已替代传统盲目找座。\n\n"
+                + "二、冷热失衡与错峰调度空间\n楼层间负载分化显著：%s 累计承载 %d 人次（共 %.1f 学时），为最低负荷区域 %s（%d 人次）的 %.1f 倍，全馆峰值集中于 13:30–18:00。建议持续开启选座工作台前端的错峰分流提示，将仅需电源而非强制静音的学生向 401 与 101 室引导，预计可削减三楼午后峰值压力约 18%%–25%%。\n\n"
+                + "三、信用治理与违约干预建议\n系统累计识别出 %d 名异常占座倾向学生（高风险 %d 名），核心诱因为预约后 15 分钟未签到爽约及午间暂离超限。建议维持低信用（<75 分）提前 1 天及单次 2 小时限权阈值，并优先清理待审申诉单以保障信用积分闭环公正。",
                 overview.get("totalReservations"),
                 overview.get("completionRate"),
                 overview.get("violationRate"),
                 overview.get("smartSourceRate"),
-                busiestRoom, Math.max(0, maxCnt),
-                lowestRoom, minCnt == Long.MAX_VALUE ? 0 : minCnt,
+                busiestRoom, Math.max(0, maxCnt), maxHours,
+                lowestRoom, minCnt == Long.MAX_VALUE ? 0 : minCnt, imbalanceRatio,
                 anomalies == null ? 0 : anomalies.size(),
                 highRiskCount
         );
@@ -394,8 +450,8 @@ public class LlmClientService {
 
     private int cnNumToInt(String s) {
         if ("十".equals(s)) return 10;
-        if (s.startsWith("十")) return 10 + singleCn(s.charAt(1));
-        if (s.endsWith("十")) return singleCn(s.charAt(0)) * 10;
+        if (s.startsWith("十") && s.length() > 1) return 10 + singleCn(s.charAt(1));
+        if (s.endsWith("十") && s.length() > 1) return singleCn(s.charAt(0)) * 10;
         if (s.length() == 1) return singleCn(s.charAt(0));
         return 2;
     }

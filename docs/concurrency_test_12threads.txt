@@ -1,0 +1,17 @@
+=== 12-Thread Concurrency Anti-Overbooking Test Report ===
+ExecutedAt : 2026-12-17T21:18:28.896
+TargetSeat : seatId=2 (101-A02), Date=2026-12-18, Slot=09:00-11:00
+Summary    : threads=12, success=1, rejected=11, dbActiveOverlap=1
+----------------------------------------------------------
+Worker-01 (userId=1) | +2ms -> +227ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
+Worker-02 (userId=2) | +2ms -> +205ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
+Worker-03 (userId=3) | +2ms -> +381ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
+Worker-04 (userId=5) | +2ms -> +415ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
+Worker-05 (userId=9) | +2ms -> +123ms | SUCCESS | reservationNo=RSV20261217211828EAB2
+Worker-06 (userId=10) | +3ms -> +273ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
+Worker-07 (userId=11) | +3ms -> +151ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
+Worker-08 (userId=12) | +3ms -> +323ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
+Worker-09 (userId=13) | +3ms -> +178ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
+Worker-10 (userId=14) | +3ms -> +296ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
+Worker-11 (userId=15) | +3ms -> +356ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
+Worker-12 (userId=16) | +2ms -> +256ms | REJECTED | 该座位在所选时段已被抢先预约，请选择其他座位或加入候补
