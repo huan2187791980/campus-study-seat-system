@@ -43,8 +43,8 @@ CREATE TABLE `study_room` (
   `building` VARCHAR(64) NOT NULL DEFAULT '主图书馆' COMMENT '所属楼宇',
   `floor` INT NOT NULL COMMENT '楼层',
   `room_type` VARCHAR(24) NOT NULL DEFAULT 'QUIET' COMMENT '分区类型：QUIET安静区 / GENERAL综合区 / DISCUSSION讨论区 / POWER电源区',
-  `open_time` TIME NOT NULL DEFAULT '07:30:00' COMMENT '每日开放时间',
-  `close_time` TIME NOT NULL DEFAULT '22:30:00' COMMENT '每日关闭时间',
+  `open_time` TIME NOT NULL DEFAULT '08:00:00' COMMENT '每日开放时间',
+  `close_time` TIME NOT NULL DEFAULT '21:00:00' COMMENT '每日关闭时间',
   `grid_rows` INT NOT NULL DEFAULT 5 COMMENT '平面图行数',
   `grid_cols` INT NOT NULL DEFAULT 6 COMMENT '平面图列数',
   `capacity` INT NOT NULL DEFAULT 20 COMMENT '座位总数',
@@ -100,6 +100,7 @@ CREATE TABLE `reservation` (
   `leave_deadline` DATETIME DEFAULT NULL COMMENT '暂离最晚返座时间',
   `checkout_time` DATETIME DEFAULT NULL COMMENT '实际签退/释放时间',
   `extend_count` INT NOT NULL DEFAULT 0 COMMENT '续约次数',
+  `team_code` VARCHAR(12) DEFAULT NULL COMMENT '关联协作组队码（201研讨室连座组队）',
   `remark` VARCHAR(255) DEFAULT '' COMMENT '备注或违约说明',
   `version` INT NOT NULL DEFAULT 0 COMMENT '乐观锁版本号',
   `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -214,5 +215,97 @@ CREATE TABLE `operation_log` (
   PRIMARY KEY (`id`),
   KEY `idx_oplog_time` (`created_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='关键业务操作日志表';
+
+-- 11. 桌面滞留占座与私人物品清台巡检表
+DROP TABLE IF EXISTS `seat_incident`;
+CREATE TABLE `seat_incident` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '工单ID',
+  `incident_no` VARCHAR(40) NOT NULL COMMENT '清台工单号',
+  `reporter_id` BIGINT NOT NULL COMMENT '现场上报学生ID',
+  `room_id` BIGINT NOT NULL COMMENT '自习室ID',
+  `seat_id` BIGINT NOT NULL COMMENT '涉事座位ID',
+  `reporter_reservation_id` BIGINT DEFAULT NULL COMMENT '上报人关联预约ID',
+  `suspect_user_id` BIGINT DEFAULT NULL COMMENT '自动溯源前序占用人ID',
+  `suspect_reservation_id` BIGINT DEFAULT NULL COMMENT '前序占用预约ID',
+  `incident_type` VARCHAR(32) NOT NULL DEFAULT 'BELONGINGS_LEFT' COMMENT 'BELONGINGS_LEFT私人物品滞留 / OVERSTAY_HOGGING超时未离座 / UNAUTHORIZED_OCCUPY无预约强占',
+  `description` VARCHAR(400) NOT NULL COMMENT '现场情况说明',
+  `reassigned_seat_id` BIGINT DEFAULT NULL COMMENT '一键改派的同室邻近空座ID',
+  `status` VARCHAR(24) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING待清台处理 / RESOLVED已清台追责 / DISMISSED已核销免责',
+  `penalty_points` INT NOT NULL DEFAULT 0 COMMENT '追扣前序占座人信用分',
+  `handler_id` BIGINT DEFAULT NULL COMMENT '处理馆员ID',
+  `handle_note` VARCHAR(255) DEFAULT '' COMMENT '清台处理备注',
+  `handled_at` DATETIME DEFAULT NULL COMMENT '处理完成时间',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_incident_no` (`incident_no`),
+  KEY `idx_incident_status_time` (`status`, `created_at`),
+  KEY `idx_incident_seat` (`seat_id`, `created_at`),
+  CONSTRAINT `fk_inc_reporter` FOREIGN KEY (`reporter_id`) REFERENCES `sys_user` (`id`),
+  CONSTRAINT `fk_inc_room` FOREIGN KEY (`room_id`) REFERENCES `study_room` (`id`),
+  CONSTRAINT `fk_inc_seat` FOREIGN KEY (`seat_id`) REFERENCES `seat` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='桌面遗留物占座上报与清台巡检表';
+
+-- 12. 站内实时消息通知表
+DROP TABLE IF EXISTS `sys_notification`;
+CREATE TABLE `sys_notification` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '通知ID',
+  `user_id` BIGINT NOT NULL COMMENT '接收用户ID',
+  `category` VARCHAR(24) NOT NULL DEFAULT 'SYSTEM' COMMENT '分类：WAITLIST候补 / INCIDENT清台 / APPEAL申诉 / REMINDER提醒 / TEAM组队 / SYSTEM系统',
+  `title` VARCHAR(120) NOT NULL COMMENT '通知标题',
+  `content` VARCHAR(500) NOT NULL COMMENT '通知正文',
+  `related_type` VARCHAR(32) DEFAULT '' COMMENT '关联业务类型',
+  `related_id` VARCHAR(64) DEFAULT '' COMMENT '关联业务ID或编码',
+  `is_read` TINYINT NOT NULL DEFAULT 0 COMMENT '是否已读：0未读 1已读',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  KEY `idx_notif_user_read` (`user_id`, `is_read`, `created_at`),
+  CONSTRAINT `fk_notif_user` FOREIGN KEY (`user_id`) REFERENCES `sys_user` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='站内实时消息通知中心表';
+
+-- 13. 协作研讨室连座组队预约表（201研讨室 2-4 人物理相邻连座）
+DROP TABLE IF EXISTS `study_team`;
+CREATE TABLE `study_team` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '组队ID',
+  `team_code` VARCHAR(12) NOT NULL COMMENT '6位组队加入码',
+  `leader_id` BIGINT NOT NULL COMMENT '队长学生ID',
+  `room_id` BIGINT NOT NULL COMMENT '自习室ID（默认201协作研讨室）',
+  `reserve_date` DATE NOT NULL COMMENT '预约日期',
+  `start_time` TIME NOT NULL COMMENT '开始时间',
+  `end_time` TIME NOT NULL COMMENT '结束时间',
+  `member_limit` INT NOT NULL DEFAULT 2 COMMENT '队伍人数上限（2-4人）',
+  `seat_ids` VARCHAR(128) NOT NULL COMMENT '锁定的物理相邻连座ID列表（逗号分隔）',
+  `seat_nos` VARCHAR(128) NOT NULL COMMENT '锁定的物理相邻连座编号列表（逗号分隔）',
+  `claimed_count` INT NOT NULL DEFAULT 1 COMMENT '已认领入队人数（含队长）',
+  `status` VARCHAR(24) NOT NULL DEFAULT 'OPEN' COMMENT 'OPEN招募中 / FULL已满员 / CANCELLED已解散',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_team_code` (`team_code`),
+  KEY `idx_team_room_date` (`room_id`, `reserve_date`, `status`),
+  CONSTRAINT `fk_team_leader` FOREIGN KEY (`leader_id`) REFERENCES `sys_user` (`id`),
+  CONSTRAINT `fk_team_room` FOREIGN KEY (`room_id`) REFERENCES `study_room` (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='协作研讨室小组连座组队预约表';
+
+-- 14. 学生设施报修与意见反馈表
+DROP TABLE IF EXISTS `sys_feedback`;
+CREATE TABLE `sys_feedback` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '反馈ID',
+  `feedback_no` VARCHAR(40) NOT NULL COMMENT '反馈编号',
+  `user_id` BIGINT NOT NULL COMMENT '提交学生ID',
+  `category` VARCHAR(24) NOT NULL DEFAULT 'SUGGESTION' COMMENT '类型：FACILITY设施报修 / ENVIRONMENT静音环境 / SUGGESTION功能建议',
+  `room_id` BIGINT DEFAULT NULL COMMENT '关联自习室ID',
+  `seat_no` VARCHAR(24) DEFAULT '' COMMENT '关联座位号（可选）',
+  `title` VARCHAR(120) NOT NULL COMMENT '标题',
+  `content` VARCHAR(800) NOT NULL COMMENT '详情描述',
+  `status` VARCHAR(24) NOT NULL DEFAULT 'PENDING' COMMENT '状态：PENDING待受理 / PROCESSING处理中 / RESOLVED已办结',
+  `admin_reply` VARCHAR(500) DEFAULT '' COMMENT '管理员回复',
+  `handler_id` BIGINT DEFAULT NULL COMMENT '处理管理员ID',
+  `handled_at` DATETIME DEFAULT NULL COMMENT '处理时间',
+  `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uk_feedback_no` (`feedback_no`),
+  KEY `idx_fb_user_status` (`user_id`, `status`),
+  KEY `idx_fb_status_time` (`status`, `created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学生设施报修与意见反馈表';
 
 SET FOREIGN_KEY_CHECKS = 1;
