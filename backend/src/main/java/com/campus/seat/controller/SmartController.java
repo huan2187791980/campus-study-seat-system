@@ -91,8 +91,10 @@ public class SmartController {
         String roomType = body.get("roomType") != null ? String.valueOf(body.get("roomType")) : null;
         Boolean pw = Boolean.TRUE.equals(body.get("preferWindow"));
         Boolean pp = Boolean.TRUE.equals(body.get("preferPower"));
+        Long roomId = body.get("roomId") == null ? null : Long.valueOf(String.valueOf(body.get("roomId")));
+        Boolean lamp = Boolean.TRUE.equals(body.get("preferLamp"));
         return Result.ok(smartService.buildMultiDayStudyPlan(
-                UserContext.require().getId(), startDate, days, st, et, roomType, pw, pp));
+                UserContext.require().getId(), startDate, days, st, et, roomType, pw, pp, roomId, null, lamp));
     }
 
     @RequireRole

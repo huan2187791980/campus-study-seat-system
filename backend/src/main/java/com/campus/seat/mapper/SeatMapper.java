@@ -10,6 +10,7 @@ import java.util.List;
 public interface SeatMapper {
     List<Seat> findByRoomId(@Param("roomId") Long roomId);
     List<Seat> findAllAvailable();
+    List<Seat> findRecommendationLayout();
     Seat findById(@Param("id") Long id);
     Seat findByIdForUpdate(@Param("id") Long id);
     Seat findByQrToken(@Param("qrToken") String qrToken);

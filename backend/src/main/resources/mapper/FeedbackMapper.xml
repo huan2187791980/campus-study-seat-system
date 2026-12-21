@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.campus.seat.mapper.FeedbackMapper">
+
+    <update id="ensureTableExists">
+        CREATE TABLE IF NOT EXISTS `sys_feedback` (
+          `id` BIGINT NOT NULL AUTO_INCREMENT COMMENT '反馈ID',
+          `feedback_no` VARCHAR(40) NOT NULL COMMENT '反馈编号',
+          `user_id` BIGINT NOT NULL COMMENT '提交学生ID',
+          `category` VARCHAR(24) NOT NULL DEFAULT 'SUGGESTION' COMMENT '类型：FACILITY / ENVIRONMENT / SUGGESTION',
+          `room_id` BIGINT DEFAULT NULL COMMENT '关联自习室ID',
+          `seat_no` VARCHAR(24) DEFAULT '' COMMENT '关联座位号',
+          `title` VARCHAR(120) NOT NULL COMMENT '标题',
+          `content` VARCHAR(800) NOT NULL COMMENT '详情描述',
+          `status` VARCHAR(24) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING / PROCESSING / RESOLVED',
+          `admin_reply` VARCHAR(500) DEFAULT '' COMMENT '管理员回复',
+          `handler_id` BIGINT DEFAULT NULL COMMENT '处理管理员ID',
+          `handled_at` DATETIME DEFAULT NULL COMMENT '处理时间',
+          `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          PRIMARY KEY (`id`),
+          UNIQUE KEY `uk_feedback_no` (`feedback_no`),
+          KEY `idx_fb_user_status` (`user_id`, `status`),
+          KEY `idx_fb_status_time` (`status`, `created_at`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='学生设施报修与意见反馈表'
+    </update>
+
+    <select id="lockTicket" resultType="com.campus.seat.entity.Feedback">
+        SELECT * FROM sys_feedback WHERE id=#{id} FOR UPDATE
+    </select>
+    <select id="lockSeat" resultType="long">
+        SELECT id FROM seat WHERE room_id=#{roomId} AND seat_no=#{seatNo} FOR UPDATE
+    </select>
+    <select id="countDuplicate" resultType="int">
+        SELECT COUNT(*) FROM sys_feedback WHERE user_id=#{userId} AND room_id=#{roomId}
+          AND seat_no=#{seatNo} AND category='FACILITY' AND title=#{title}
+          AND status IN ('PENDING','PROCESSING')
+    </select>
+    <sql id="CommitmentFlag">
+        (EXISTS(SELECT 1 FROM reservation r WHERE r.seat_id=s.id
+          AND r.status IN ('PENDING_CHECKIN','IN_USE','TEMP_LEAVE')
+          AND (r.reserve_date &gt; CURRENT_DATE OR (r.reserve_date=CURRENT_DATE AND r.end_time &gt; CURRENT_TIME)))
+        OR EXISTS(SELECT 1 FROM waitlist w WHERE w.offered_seat_id=s.id
+          AND w.status='OFFERED' AND w.offer_deadline &gt; NOW()))
+    </sql>
+    <select id="commitments" resultType="int">
+        SELECT <include refid="CommitmentFlag"/> FROM seat s WHERE s.id=#{seatId}
+    </select>
+    <select id="openRepairs" resultType="int">
+        SELECT COUNT(*) FROM sys_feedback f JOIN seat s ON f.room_id=s.room_id AND f.seat_no=s.seat_no
+        WHERE s.id=#{seatId} AND f.category='FACILITY' AND f.status IN ('PENDING','PROCESSING')
+    </select>
+    <select id="repairStates" resultType="com.campus.seat.entity.Feedback">
+        SELECT seat_no, IF(MAX(status='PROCESSING')=1,'PROCESSING','PENDING') AS status
+        FROM sys_feedback WHERE room_id=#{roomId} AND category='FACILITY' AND seat_no!=''
+        AND status IN ('PENDING','PROCESSING') GROUP BY seat_no
+    </select>
+    <sql id="SelectJoined">
+        SELECT f.*, s.id AS seat_id, s.status AS device_status,
+               IF(s.id IS NULL,0,<include refid="CommitmentFlag"/>) AS committed,
+               IF(s.status='MAINTENANCE' AND (SELECT l.action FROM operation_log l
+                 WHERE l.target_type='SEAT' AND l.target_id=CAST(s.id AS CHAR)
+                 AND l.action IN ('MAINTENANCE_SEAT','ENABLE_SEAT','REPAIR_HOLD','REPAIR_OPEN')
+                 ORDER BY l.id DESC LIMIT 1)='REPAIR_HOLD',1,0) AS repair_held,
+               (SELECT COUNT(*) FROM sys_feedback x WHERE x.room_id=s.room_id AND x.seat_no=s.seat_no
+                 AND x.category='FACILITY' AND x.status IN ('PENDING','PROCESSING') AND x.id!=f.id) AS other_repairs,
+               u.real_name AS user_name,
+               u.student_no AS student_no,
+               rm.room_name AS room_name,
+               rm.room_code AS room_code,
+               h.real_name AS handler_name
+        FROM sys_feedback f
+        LEFT JOIN seat s ON f.category='FACILITY' AND s.room_id=f.room_id AND s.seat_no=f.seat_no
+        LEFT JOIN sys_user u ON f.user_id = u.id
+        LEFT JOIN study_room rm ON f.room_id = rm.id
+        LEFT JOIN sys_user h ON f.handler_id = h.id
+    </sql>
+
+    <select id="countAll" resultType="int">
+        SELECT COUNT(1) FROM sys_feedback
+    </select>
+
+    <select id="findById" resultType="com.campus.seat.entity.Feedback">
+        <include refid="SelectJoined"/>
+        WHERE f.id = #{id}
+    </select>
+
+    <select id="findByUser" resultType="com.campus.seat.entity.Feedback">
+        <include refid="SelectJoined"/>
+        WHERE f.user_id = #{userId}
+        ORDER BY f.id DESC
+    </select>
+
+    <select id="findAll" resultType="com.campus.seat.entity.Feedback">
+        <include refid="SelectJoined"/>
+        <where>
+            <if test="status != null and status != ''">
+                AND f.status = #{status}
+            </if>
+        </where>
+        ORDER BY FIELD(f.status, 'PENDING', 'PROCESSING', 'RESOLVED'), f.id DESC
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO sys_feedback (
+            feedback_no, user_id, category, room_id, seat_no, title, content,
+            status, admin_reply, handler_id, handled_at
+        ) VALUES (
+            #{feedbackNo}, #{userId}, #{category}, #{roomId}, #{seatNo}, #{title}, #{content},
+            #{status}, #{adminReply}, #{handlerId}, #{handledAt}
+        )
+    </insert>
+
+    <update id="updateReply">
+        UPDATE sys_feedback
+        SET status = #{status},
+            admin_reply = #{adminReply},
+            handler_id = #{handlerId},
+            handled_at = #{handledAt}
+        WHERE id = #{id}
+    </update>
+</mapper>

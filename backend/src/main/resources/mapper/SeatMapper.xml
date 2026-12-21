@@ -7,6 +7,15 @@
         SELECT * FROM seat WHERE room_id = #{roomId} ORDER BY row_idx ASC, col_idx ASC
     </select>
 
+    <!-- 邻座判断需要完整布局，检修席位仅用于说明相邻环境。 -->
+    <select id="findRecommendationLayout" resultType="com.campus.seat.entity.Seat">
+        SELECT s.id, s.room_id, s.seat_no, s.row_idx, s.col_idx, s.status,
+               s.has_window, s.has_power, s.has_lamp, s.zone_label
+        FROM seat s INNER JOIN study_room r ON r.id = s.room_id
+        WHERE r.status = 1
+        ORDER BY r.floor, s.row_idx, s.col_idx, s.id
+    </select>
+
     <select id="findAllAvailable" resultType="com.campus.seat.entity.Seat">
         SELECT s.* FROM seat s
         INNER JOIN study_room r ON s.room_id = r.id

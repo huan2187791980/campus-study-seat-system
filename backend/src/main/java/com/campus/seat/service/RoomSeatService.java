@@ -4,6 +4,8 @@ import com.campus.seat.common.BusinessException;
 import com.campus.seat.common.UserContext;
 import com.campus.seat.entity.Reservation;
 import com.campus.seat.entity.Seat;
+import com.campus.seat.entity.Feedback;
+import com.campus.seat.mapper.FeedbackMapper;
 import com.campus.seat.entity.StudyRoom;
 import com.campus.seat.mapper.ReservationMapper;
 import com.campus.seat.mapper.SeatMapper;
@@ -19,23 +21,29 @@ import java.util.*;
 public class RoomSeatService {
     private final StudyRoomMapper studyRoomMapper;
     private final SeatMapper seatMapper;
+    private final FeedbackMapper feedbackMapper;
     private final ReservationMapper reservationMapper;
     private final AuthService authService;
+    private final RealtimeEventService realtimeEventService;
 
-    public RoomSeatService(StudyRoomMapper studyRoomMapper,
+    public RoomSeatService(StudyRoomMapper studyRoomMapper, FeedbackMapper feedbackMapper,
                            SeatMapper seatMapper,
                            ReservationMapper reservationMapper,
-                           AuthService authService) {
+                           AuthService authService,
+                           RealtimeEventService realtimeEventService) {
         this.studyRoomMapper = studyRoomMapper;
         this.seatMapper = seatMapper;
+        this.feedbackMapper = feedbackMapper;
         this.reservationMapper = reservationMapper;
         this.authService = authService;
+        this.realtimeEventService = realtimeEventService;
     }
 
     public List<Map<String, Object>> listRoomsWithRealtime(LocalDate date, LocalTime startTime, LocalTime endTime, boolean includeClosed) {
         LocalDate targetDate = date != null ? date : LocalDate.now();
         List<StudyRoom> rooms = studyRoomMapper.findAll(!includeClosed);
-        List<Reservation> activeList = reservationMapper.findActiveByDate(targetDate);
+        List<Reservation> activeList = new ArrayList<>(reservationMapper.findActiveByDate(targetDate));
+        activeList.addAll(reservationMapper.findHolds(targetDate));
 
         Map<Long, List<Reservation>> byRoom = new HashMap<Long, List<Reservation>>();
         for (Reservation r : activeList) {
@@ -102,7 +110,20 @@ public class RoomSeatService {
         }
         LocalDate targetDate = date != null ? date : LocalDate.now();
         List<Seat> seats = seatMapper.findByRoomId(roomId);
-        List<Reservation> dayActive = reservationMapper.findActiveByRoomAndDate(roomId, targetDate);
+        Map<String,String> repairs=new HashMap<>();
+        for (Feedback fb:feedbackMapper.repairStates(roomId)) repairs.put(fb.getSeatNo(),fb.getStatus());
+        List<Reservation> dayActive = new ArrayList<>(reservationMapper.findActiveByRoomAndDate(roomId, targetDate));
+        for (Reservation hold : reservationMapper.findHolds(targetDate)) {
+            if (roomId.equals(hold.getRoomId())) dayActive.add(hold);
+        }
+        Map<Long, Integer> heatMap = new HashMap<Long, Integer>();
+        int maxHeat = 1;
+        for (Map<String, Object> hr : reservationMapper.findSeatHeatByRoom(roomId, 30)) {
+            Long sid = ((Number) hr.get("seatId")).longValue();
+            int cnt = ((Number) hr.get("cnt")).intValue();
+            heatMap.put(sid, cnt);
+            if (cnt > maxHeat) maxHeat = cnt;
+        }
 
         Map<Long, List<Reservation>> seatResMap = new HashMap<Long, List<Reservation>>();
         for (Reservation r : dayActive) {
@@ -163,7 +184,11 @@ public class RoomSeatService {
             sm.put("zoneLabel", s.getZoneLabel());
             sm.put("qrToken", s.getQrToken());
             sm.put("deviceStatus", s.getStatus());
+            sm.put("repairStatus", repairs.get(s.getSeatNo()));
             sm.put("displayState", displayState);
+            int heatCnt = heatMap.getOrDefault(s.getId(), 0);
+            sm.put("heatCount", heatCnt);
+            sm.put("heatRatio", Math.round((heatCnt * 100.0) / maxHeat));
             sm.put("version", s.getVersion());
             sm.put("daySlots", timeline);
             if (overlapping != null) {
@@ -193,7 +218,10 @@ public class RoomSeatService {
         }
         StudyRoom room = studyRoomMapper.findById(seat.getRoomId());
         LocalDate targetDate = date != null ? date : LocalDate.now();
-        List<Reservation> slots = reservationMapper.findActiveBySeatAndDate(seatId, targetDate);
+        List<Reservation> slots = new ArrayList<>(reservationMapper.findActiveBySeatAndDate(seatId, targetDate));
+        for (Reservation hold : reservationMapper.findHolds(targetDate)) {
+            if (seatId.equals(hold.getSeatId())) slots.add(hold);
+        }
 
         List<Map<String, Object>> occupied = new ArrayList<Map<String, Object>>();
         for (Reservation r : slots) {
@@ -221,6 +249,13 @@ public class RoomSeatService {
         if (seat == null) {
             throw new BusinessException(404, "座位不存在");
         }
+        if (status.equals(seat.getStatus())) return seat;
+        if ("MAINTENANCE".equals(status) && feedbackMapper.commitments(seatId)>0) {
+            throw new BusinessException(409, "该座位有有效预约或候补保留，暂不能封座");
+        }
+        if ("AVAILABLE".equals(status) && feedbackMapper.openRepairs(seatId)>0) {
+            throw new BusinessException(409, "此座仍有未办结报修，请先完成核查");
+        }
         int updated = seatMapper.updateStatusWithVersion(seatId, status, seat.getVersion());
         if (updated == 0) {
             throw new BusinessException("座位状态已被其他操作更新，请刷新后重试");
@@ -230,6 +265,29 @@ public class RoomSeatService {
                 "MAINTENANCE".equals(status) ? "MAINTENANCE_SEAT" : "ENABLE_SEAT",
                 "SEAT", String.valueOf(seatId),
                 ("MAINTENANCE".equals(status) ? "临时封座：" : "恢复开放：") + seat.getSeatNo());
+        realtimeEventService.publishAfterCommit("SEAT_STATUS_CHANGED",
+                op.getRealName() + ("MAINTENANCE".equals(status) ? " 封座检修 " : " 恢复开放 ") + seat.getSeatNo(),
+                seat.getRoomId(), null, null);
+        return seatMapper.findById(seatId);
+    }
+
+    @Transactional(rollbackFor = Exception.class)
+    public Seat updateSeatFacilities(Long seatId, Boolean hasWindow, Boolean hasPower, Boolean hasLamp, String zoneLabel) {
+        Seat seat = seatMapper.findByIdForUpdate(seatId);
+        if (seat == null) {
+            throw new BusinessException(404, "座位不存在");
+        }
+        if (hasWindow != null) seat.setHasWindow(hasWindow ? 1 : 0);
+        if (hasPower != null) seat.setHasPower(hasPower ? 1 : 0);
+        if (hasLamp != null) seat.setHasLamp(hasLamp ? 1 : 0);
+        if (zoneLabel != null && !zoneLabel.trim().isEmpty()) seat.setZoneLabel(zoneLabel.trim());
+        seatMapper.update(seat);
+        UserContext.CurrentUser op = UserContext.require();
+        authService.recordLog(op.getId(), op.getRealName(), "UPDATE_SEAT_FACILITY", "SEAT", String.valueOf(seatId),
+                "更新 " + seat.getSeatNo() + " 设施（窗=" + seat.getHasWindow() + ",电=" + seat.getHasPower() + ",灯=" + seat.getHasLamp() + "）");
+        realtimeEventService.publishAfterCommit("SEAT_FACILITY_UPDATED",
+                op.getRealName() + " 更新了 " + seat.getSeatNo() + " 桌位设施配置",
+                seat.getRoomId(), null, null);
         return seatMapper.findById(seatId);
     }
 

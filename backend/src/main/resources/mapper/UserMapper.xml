@@ -35,6 +35,10 @@
         UPDATE sys_user SET credit_score = #{creditScore} WHERE id = #{id}
     </update>
 
+    <update id="updatePasswordHash">
+        UPDATE sys_user SET password_hash = #{passwordHash} WHERE id = #{id}
+    </update>
+
     <update id="updateStatus">
         UPDATE sys_user SET status = #{status} WHERE id = #{id}
     </update>

@@ -4,6 +4,8 @@ server:
 spring:
   application:
     name: campus-seat-scheduling-system
+  config:
+    import: optional:classpath:application-local.yml
   profiles:
     default: dev
   datasource:

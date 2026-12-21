@@ -50,8 +50,17 @@
           AND r.status IN ('PENDING_CHECKIN', 'IN_USE', 'TEMP_LEAVE')
     </select>
 
-    <select id="countSeatOverlap" resultType="int">
-        SELECT COUNT(1) FROM reservation
+    <!-- 待确认只占用指定座位与时段，不混入正式预约、信用或学习时长。到期扫描在同一事务内接力。 -->
+    <select id="findHolds" resultType="com.campus.seat.entity.Reservation">
+        SELECT room_id,offered_seat_id AS seat_id,reserve_date,start_time,end_time,'WAITLIST_HOLD' AS status
+        FROM waitlist WHERE reserve_date=#{date} AND status='OFFERED' AND offered_seat_id IS NOT NULL
+        ORDER BY start_time,id
+    </select>
+    <select id="countSeatOverlap" resultType="int" flushCache="true">
+        SELECT (SELECT COUNT(1) FROM waitlist
+                WHERE offered_seat_id=#{seatId} AND reserve_date=#{reserveDate} AND status='OFFERED'
+                AND start_time &lt; #{endTime} AND end_time &gt; #{startTime} FOR SHARE)
+               + COUNT(1) FROM reservation
         WHERE seat_id = #{seatId}
           AND reserve_date = #{reserveDate}
           AND status IN ('PENDING_CHECKIN', 'IN_USE', 'TEMP_LEAVE')
@@ -132,11 +141,11 @@
         INSERT INTO reservation (
             reservation_no, user_id, room_id, seat_id, reserve_date, start_time, end_time,
             status, source, checkin_deadline, checkin_time, leave_start_time, leave_deadline,
-            checkout_time, extend_count, remark, version
+            checkout_time, extend_count, team_code, remark, version
         ) VALUES (
             #{reservationNo}, #{userId}, #{roomId}, #{seatId}, #{reserveDate}, #{startTime}, #{endTime},
             #{status}, #{source}, #{checkinDeadline}, #{checkinTime}, #{leaveStartTime}, #{leaveDeadline},
-            #{checkoutTime}, #{extendCount}, #{remark}, 0
+            #{checkoutTime}, #{extendCount}, #{teamCode}, #{remark}, 0
         )
     </insert>
 
@@ -160,19 +169,70 @@
         WHERE id = #{id} AND version = #{version}
     </update>
 
+    <update id="reassignSeat">
+        UPDATE reservation
+        SET seat_id = #{newSeatId},
+            remark = #{remark},
+            version = version + 1
+        WHERE id = #{id} AND version = #{version}
+    </update>
+
+    <select id="findLatestEndedOnSeatToday" resultType="com.campus.seat.entity.Reservation">
+        <include refid="SelectJoined"/>
+        WHERE r.seat_id = #{seatId}
+          AND r.reserve_date = #{today}
+          AND r.status IN ('COMPLETED', 'IN_USE', 'TEMP_LEAVE', 'LEAVE_TIMEOUT_VIOLATION', 'NO_SHOW_VIOLATION')
+          <if test="excludeUserId != null">
+              AND r.user_id != #{excludeUserId}
+          </if>
+        ORDER BY COALESCE(r.checkout_time, r.updated_at) DESC, r.end_time DESC
+        LIMIT 1
+    </select>
+
+    <select id="findAllActiveLive" resultType="com.campus.seat.entity.Reservation">
+        <include refid="SelectJoined"/>
+        WHERE r.reserve_date &gt;= #{today}
+          AND r.status IN ('PENDING_CHECKIN', 'IN_USE', 'TEMP_LEAVE')
+          <if test="roomId != null">
+              AND r.room_id = #{roomId}
+          </if>
+          <if test="status != null and status != ''">
+              AND r.status = #{status}
+          </if>
+        ORDER BY
+          CASE r.status WHEN 'IN_USE' THEN 0 WHEN 'TEMP_LEAVE' THEN 1 ELSE 2 END ASC,
+          r.reserve_date ASC, r.start_time ASC
+        LIMIT 120
+    </select>
+
+    <select id="countTodayPulse" resultType="map">
+        SELECT
+            SUM(CASE WHEN reserve_date = #{today} AND status = 'IN_USE' THEN 1 ELSE 0 END) AS inUseCount,
+            SUM(CASE WHEN reserve_date = #{today} AND status = 'TEMP_LEAVE' THEN 1 ELSE 0 END) AS tempLeaveCount,
+            SUM(CASE WHEN reserve_date = #{today} AND status = 'PENDING_CHECKIN' THEN 1 ELSE 0 END) AS pendingCheckinCount,
+            SUM(CASE WHEN reserve_date &gt; #{today} AND status = 'PENDING_CHECKIN' THEN 1 ELSE 0 END) AS futureScheduledCount,
+            SUM(CASE WHEN reserve_date = #{today} AND status = 'COMPLETED' THEN 1 ELSE 0 END) AS completedTodayCount,
+            SUM(CASE WHEN reserve_date = #{today} AND status IN ('NO_SHOW_VIOLATION','LEAVE_TIMEOUT_VIOLATION') THEN 1 ELSE 0 END) AS violationTodayCount,
+            MAX(updated_at) AS lastMutationAt
+        FROM reservation
+        WHERE reserve_date &gt;= #{today}
+    </select>
+
     <select id="countByRoomLastDays" resultType="map">
         SELECT rm.id AS roomId,
                rm.room_code AS roomCode,
                rm.room_name AS roomName,
                rm.capacity AS capacity,
                COUNT(r.id) AS totalCount,
+               SUM(CASE WHEN r.status IN ('IN_USE','TEMP_LEAVE','PENDING_CHECKIN') AND r.reserve_date = CURDATE() THEN 1 ELSE 0 END) AS liveActiveCount,
                SUM(CASE WHEN r.status = 'COMPLETED' THEN 1 ELSE 0 END) AS completedCount,
                SUM(CASE WHEN r.status IN ('NO_SHOW_VIOLATION','LEAVE_TIMEOUT_VIOLATION') THEN 1 ELSE 0 END) AS violationCount,
                COALESCE(ROUND(SUM(TIMESTAMPDIFF(MINUTE, r.start_time, r.end_time)) / 60.0, 1), 0) AS totalHours
         FROM study_room rm
         LEFT JOIN reservation r
           ON rm.id = r.room_id
-         AND r.reserve_date &gt;= DATE_SUB(CURDATE(), INTERVAL #{days} DAY)
+         AND r.status != 'CANCELLED'
+         AND r.reserve_date BETWEEN DATE_SUB(CURDATE(), INTERVAL #{days} - 1 DAY) AND CURDATE()
         GROUP BY rm.id, rm.room_code, rm.room_name, rm.capacity
         ORDER BY rm.floor ASC
     </select>
@@ -180,7 +240,8 @@
     <select id="countBySourceLastDays" resultType="map">
         SELECT source, COUNT(1) AS cnt
         FROM reservation
-        WHERE reserve_date &gt;= DATE_SUB(CURDATE(), INTERVAL #{days} DAY)
+        WHERE status != 'CANCELLED'
+          AND reserve_date BETWEEN DATE_SUB(CURDATE(), INTERVAL #{days} - 1 DAY) AND CURDATE()
         GROUP BY source
     </select>
 
@@ -188,10 +249,12 @@
         SELECT DATE_FORMAT(reserve_date, '%m-%d') AS dayLabel,
                reserve_date AS reserveDate,
                COUNT(1) AS totalCount,
+               SUM(CASE WHEN status IN ('IN_USE','TEMP_LEAVE','PENDING_CHECKIN') THEN 1 ELSE 0 END) AS activeCount,
                SUM(CASE WHEN status IN ('NO_SHOW_VIOLATION','LEAVE_TIMEOUT_VIOLATION') THEN 1 ELSE 0 END) AS violationCount,
                SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END) AS completedCount
         FROM reservation
-        WHERE reserve_date &gt;= DATE_SUB(CURDATE(), INTERVAL #{days} DAY)
+        WHERE status != 'CANCELLED'
+          AND reserve_date BETWEEN DATE_SUB(CURDATE(), INTERVAL #{days} - 1 DAY) AND CURDATE()
         GROUP BY reserve_date
         ORDER BY reserve_date ASC
     </select>
@@ -207,7 +270,8 @@
         FROM reservation r
         INNER JOIN seat s ON r.seat_id = s.id
         INNER JOIN study_room rm ON s.room_id = rm.id
-        WHERE r.reserve_date &gt;= DATE_SUB(CURDATE(), INTERVAL #{days} DAY)
+        WHERE r.status != 'CANCELLED'
+          AND r.reserve_date BETWEEN DATE_SUB(CURDATE(), INTERVAL #{days} - 1 DAY) AND CURDATE()
         GROUP BY s.id, rm.room_name, s.seat_no, s.has_window, s.has_power, s.has_lamp
         ORDER BY reserveCount DESC
         LIMIT #{limit}
@@ -227,8 +291,56 @@
         FROM sys_user u
         INNER JOIN reservation r ON u.id = r.user_id
         WHERE u.role = 'STUDENT'
-          AND r.reserve_date &gt;= DATE_SUB(CURDATE(), INTERVAL #{days} DAY)
+          AND r.reserve_date BETWEEN DATE_SUB(CURDATE(), INTERVAL #{days} - 1 DAY) AND CURDATE()
         GROUP BY u.id, u.student_no, u.real_name, u.college, u.credit_score
         ORDER BY (noShowCount * 3 + leaveTimeoutCount * 2 + cancelCount) DESC
+    </select>
+
+    <select id="findByTeamCode" resultType="com.campus.seat.entity.Reservation">
+        <include refid="SelectJoined"/>
+        WHERE r.team_code = #{teamCode}
+          AND r.status IN ('PENDING_CHECKIN', 'IN_USE', 'TEMP_LEAVE', 'COMPLETED')
+        ORDER BY r.seat_id ASC
+    </select>
+
+    <select id="findSeatHeatByRoom" resultType="map">
+        SELECT seat_id AS seatId, COUNT(1) AS cnt
+        FROM reservation
+        WHERE room_id = #{roomId}
+          AND status != 'CANCELLED'
+          AND reserve_date BETWEEN DATE_SUB(CURDATE(), INTERVAL (#{days} - 1) DAY) AND CURDATE()
+        GROUP BY seat_id
+    </select>
+
+    <select id="findUserDailyStudyHeatmap" resultType="map">
+        SELECT DATE_FORMAT(reserve_date, '%Y-%m-%d') AS day,
+               COUNT(1) AS sessions,
+               SUM(GREATEST(0, TIMESTAMPDIFF(MINUTE, checkin_time,
+                   LEAST(COALESCE(checkout_time, NOW()), NOW(), TIMESTAMP(reserve_date, end_time))))) AS minutes
+        FROM reservation
+        WHERE user_id = #{userId}
+          AND status IN ('COMPLETED', 'IN_USE', 'TEMP_LEAVE')
+          AND checkin_time IS NOT NULL
+          AND checkin_time &lt;= NOW()
+          AND (status != 'COMPLETED' OR checkout_time IS NOT NULL)
+          AND reserve_date BETWEEN DATE_SUB(CURDATE(), INTERVAL (#{days} - 1) DAY) AND CURDATE()
+        GROUP BY reserve_date
+        ORDER BY reserve_date ASC
+    </select>
+
+    <select id="findStartingSoonPending" resultType="com.campus.seat.entity.Reservation">
+        <include refid="SelectJoined"/>
+        WHERE r.reserve_date = #{today}
+          AND r.status = 'PENDING_CHECKIN'
+          AND r.start_time &gt;= #{fromTime}
+          AND r.start_time &lt;= #{toTime}
+    </select>
+
+    <select id="findEndingSoonInUse" resultType="com.campus.seat.entity.Reservation">
+        <include refid="SelectJoined"/>
+        WHERE r.reserve_date = #{today}
+          AND r.status = 'IN_USE'
+          AND r.end_time &gt;= #{fromTime}
+          AND r.end_time &lt;= #{toTime}
     </select>
 </mapper>

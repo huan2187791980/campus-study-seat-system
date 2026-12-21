@@ -21,6 +21,7 @@ public class Reservation {
     private LocalDateTime leaveDeadline;
     private LocalDateTime checkoutTime;
     private Integer extendCount;
+    private String teamCode;
     private String remark;
     private Integer version;
     private LocalDateTime createdAt;
@@ -68,6 +69,8 @@ public class Reservation {
     public void setCheckoutTime(LocalDateTime checkoutTime) { this.checkoutTime = checkoutTime; }
     public Integer getExtendCount() { return extendCount; }
     public void setExtendCount(Integer extendCount) { this.extendCount = extendCount; }
+    public String getTeamCode() { return teamCode; }
+    public void setTeamCode(String teamCode) { this.teamCode = teamCode; }
     public String getRemark() { return remark; }
     public void setRemark(String remark) { this.remark = remark; }
     public Integer getVersion() { return version; }

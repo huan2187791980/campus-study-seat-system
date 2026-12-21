@@ -68,6 +68,12 @@ public class ReservationController {
     }
 
     @RequireRole
+    @GetMapping("/my/heatmap")
+    public Result<Map<String, Object>> myHeatmap(@RequestParam(required = false, defaultValue = "90") int days) {
+        return Result.ok(reservationService.getUserStudyHeatmap(UserContext.require().getId(), days));
+    }
+
+    @RequireRole
     @PostMapping("/{id}/checkin")
     public Result<Reservation> checkIn(@PathVariable Long id, @RequestBody(required = false) Map<String, String> body) {
         String qr = body != null ? body.get("qrToken") : null;

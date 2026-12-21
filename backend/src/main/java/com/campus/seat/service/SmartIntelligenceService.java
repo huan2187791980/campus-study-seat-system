@@ -1,5 +1,6 @@
 package com.campus.seat.service;
 
+import com.campus.seat.common.BusinessException;
 import com.campus.seat.entity.Reservation;
 import com.campus.seat.entity.Seat;
 import com.campus.seat.entity.StudyRoom;
@@ -52,12 +53,15 @@ public class SmartIntelligenceService {
         Map<Long, StudyRoom> roomMap = new HashMap<Long, StudyRoom>();
         for (StudyRoom r : openRooms) roomMap.put(r.getId(), r);
 
-        List<Seat> allSeats = seatMapper.findAllAvailable();
+        List<Seat> layout = seatMapper.findRecommendationLayout();
+        List<Seat> allSeats = new ArrayList<>();
         Map<Long, Seat> seatById = new HashMap<Long, Seat>();
         Map<String, Seat> gridIndex = new HashMap<String, Seat>();
-        for (Seat s : allSeats) {
-            seatById.put(s.getId(), s);
+        for (Seat s : layout) {
             gridIndex.put(s.getRoomId() + ":" + s.getRowIdx() + ":" + s.getColIdx(), s);
+            if (!"AVAILABLE".equals(s.getStatus())) continue;
+            allSeats.add(s);
+            seatById.put(s.getId(), s);
         }
 
         List<Reservation> history = userId != null
@@ -74,7 +78,7 @@ public class SmartIntelligenceService {
         Map<Long, Integer> seatRepeatFreq = new HashMap<Long, Integer>();
 
         for (Reservation r : history) {
-            if ("CANCELLED".equals(r.getStatus())) continue;
+            if (!"COMPLETED".equals(r.getStatus()) && !"IN_USE".equals(r.getStatus()) && !"TEMP_LEAVE".equals(r.getStatus())) continue;
             Seat s = seatById.get(r.getSeatId());
             if (s == null) continue;
             histTotal++;
@@ -85,9 +89,8 @@ public class SmartIntelligenceService {
             seatRepeatFreq.put(r.getSeatId(), seatRepeatFreq.getOrDefault(r.getSeatId(), 0) + 1);
         }
 
-        double windowPref = histTotal > 0 ? (histWindow * 1.0 / histTotal) : (manualTags.contains("靠窗") ? 0.78 : 0.42);
-        double powerPref = histTotal > 0 ? (histPower * 1.0 / histTotal) : (manualTags.contains("电源") ? 0.82 : 0.50);
-        double lampPref = histTotal > 0 ? (histLamp * 1.0 / histTotal) : (manualTags.contains("台灯") ? 0.72 : 0.40);
+        double windowPref = Boolean.TRUE.equals(preferWindow) || manualTags.contains("靠窗") ? 1.0 : (histTotal > 0 ? (double) histWindow / histTotal : 0.0);
+        double lampPref = Boolean.TRUE.equals(preferLamp) || manualTags.contains("台灯") ? 1.0 : (histTotal > 0 ? (double) histLamp / histTotal : 0.0);
 
         Long favRoomId = null;
         int favRoomCount = 0;
@@ -98,17 +101,24 @@ public class SmartIntelligenceService {
             }
         }
 
-        List<Reservation> dayActive = reservationMapper.findActiveByDate(targetDate);
+        List<Reservation> dayActive = new java.util.ArrayList<>(reservationMapper.findActiveByDate(targetDate));
+        dayActive.addAll(reservationMapper.findHolds(targetDate));
         Set<Long> busySeatIds = new HashSet<Long>();
         Map<Long, Integer> roomBusyCounts = new HashMap<Long, Integer>();
+        Map<Long, LocalTime> nextBooking = new HashMap<>();
         for (Reservation r : dayActive) {
+            if (!r.getStartTime().isBefore(et)) {
+                nextBooking.merge(r.getSeatId(), r.getStartTime(), (a, b) -> a.isBefore(b) ? a : b);
+            }
             if (r.getStartTime().isBefore(et) && r.getEndTime().isAfter(st)) {
-                if (busySeatIds.add(r.getSeatId())) {
+                if (seatById.containsKey(r.getSeatId()) && busySeatIds.add(r.getSeatId())) {
                     roomBusyCounts.put(r.getRoomId(), roomBusyCounts.getOrDefault(r.getRoomId(), 0) + 1);
                 }
             }
         }
 
+        Map<Long, Integer> availableCounts = new HashMap<>();
+        for (Seat s : allSeats) availableCounts.merge(s.getRoomId(), 1, Integer::sum);
         List<Map<String, Object>> pool = new ArrayList<Map<String, Object>>();
         for (Seat seat : allSeats) {
             if (busySeatIds.contains(seat.getId())) continue;
@@ -124,32 +134,28 @@ public class SmartIntelligenceService {
             if (Boolean.TRUE.equals(preferPower) && seat.getHasPower() != 1) continue;
             if (Boolean.TRUE.equals(preferLamp) && seat.getHasLamp() != 1) continue;
 
-            // 计算左右邻座空闲度
-            Seat leftNeighbor = gridIndex.get(room.getId() + ":" + seat.getRowIdx() + ":" + (seat.getColIdx() - 1));
-            Seat rightNeighbor = gridIndex.get(room.getId() + ":" + seat.getRowIdx() + ":" + (seat.getColIdx() + 1));
-            boolean leftFree = leftNeighbor == null || (!busySeatIds.contains(leftNeighbor.getId()) && "AVAILABLE".equals(leftNeighbor.getStatus()));
-            boolean rightFree = rightNeighbor == null || (!busySeatIds.contains(rightNeighbor.getId()) && "AVAILABLE".equals(rightNeighbor.getStatus()));
-            int freeNeighbors = (leftFree ? 1 : 0) + (rightFree ? 1 : 0);
+            String left = neighborState(room, seat, -1, gridIndex, busySeatIds);
+            String right = neighborState(room, seat, 1, gridIndex, busySeatIds);
+            int adjacent = ("NONE".equals(left) ? 0 : 1) + ("NONE".equals(right) ? 0 : 1);
+            int freeNeighbors = ("FREE".equals(left) ? 1 : 0) + ("FREE".equals(right) ? 1 : 0);
+            LocalTime next = nextBooking.get(seat.getId());
+            LocalTime until = next != null && next.isBefore(room.getCloseTime()) ? next : room.getCloseTime();
             boolean quietInnerRow = seat.getRowIdx() <= 2;
 
             int repeatSit = seatRepeatFreq.getOrDefault(seat.getId(), 0);
             int rFreq = roomFreq.getOrDefault(room.getId(), 0);
             int busyInRoom = roomBusyCounts.getOrDefault(room.getId(), 0);
-            double slackRatio = room.getCapacity() > 0 ? Math.max(0.0, (room.getCapacity() - busyInRoom) * 1.0 / room.getCapacity()) : 0.5;
+            int available = availableCounts.getOrDefault(room.getId(), 0);
+            int free = Math.max(0, available - busyInRoom);
+            double slackRatio = available == 0 ? 0 : (double) free / available;
 
-            double totalScore = 52.0;
-            totalScore += Math.min(14.0, repeatSit * 5.5);
-            if (histTotal > 0) {
-                totalScore += Math.min(11.0, (rFreq * 1.0 / histTotal) * 15.0);
-            }
-            if (seat.getHasWindow() == 1) totalScore += 9.5 * windowPref;
-            if (seat.getHasPower() == 1) totalScore += 10.5 * powerPref;
-            if (seat.getHasLamp() == 1) totalScore += 4.5 * lampPref;
-            totalScore += freeNeighbors * 4.2;
-            if (quietInnerRow) totalScore += 3.0;
-            totalScore += slackRatio * 6.5;
-
-            int matchScore = (int) Math.max(58, Math.min(95, Math.round(totalScore)));
+            // 四项合计为排序分。插座是必选筛选条件，不会因全馆标配而抬高每个座位的分数。
+            Map<String, Integer> parts = new LinkedHashMap<>();
+            parts.put("常用座位与自习室", Math.min(15, repeatSit * 5) + (histTotal == 0 ? 0 : (int) Math.round(15.0 * rFreq / histTotal)));
+            parts.put("靠窗与台灯偏好", (int) Math.round((seat.getHasWindow() == 1 ? 10 * windowPref : 0) + (seat.getHasLamp() == 1 ? 10 * lampPref : 0)));
+            parts.put("相邻座位空闲比例", adjacent == 0 ? 0 : 30 * freeNeighbors / adjacent);
+            parts.put("室内可用余量", (int) Math.round(slackRatio * 20));
+            int matchScore = parts.values().stream().mapToInt(Integer::intValue).sum();
 
             Map<String, Object> cand = new LinkedHashMap<String, Object>();
             cand.put("seatId", seat.getId());
@@ -166,12 +172,23 @@ public class SmartIntelligenceService {
             cand.put("hasPower", seat.getHasPower() == 1);
             cand.put("hasLamp", seat.getHasLamp() == 1);
             cand.put("matchScore", matchScore);
+            cand.put("scoreParts", parts);
+            cand.put("freeInRoom", free);
+            cand.put("usableInRoom", available);
+            cand.put("leftNeighbor", left);
+            cand.put("rightNeighbor", right);
+            cand.put("freeNeighborCount", freeNeighbors);
+            cand.put("neighborCount", adjacent);
+            cand.put("freeUntil", until.format(DateTimeFormatter.ofPattern("HH:mm")));
+            cand.put("freeMinutes", java.time.Duration.between(st, until).toMinutes());
+            cand.put("untilClose", until.equals(room.getCloseTime()));
+            cand.put("historyCount", histTotal);
             cand.put("_repeatSit", repeatSit);
             cand.put("_roomFreq", rFreq);
             cand.put("_freeNeighbors", freeNeighbors);
             cand.put("_quietInnerRow", quietInnerRow);
             cand.put("_slackRatio", slackRatio);
-            cand.put("_freeCountInRoom", Math.max(0, room.getCapacity() - busyInRoom));
+            cand.put("_freeCountInRoom", free);
             pool.add(cand);
         }
 
@@ -182,11 +199,11 @@ public class SmartIntelligenceService {
 
         Map<String, Object> profile = new LinkedHashMap<String, Object>();
         profile.put("historyCount", histTotal);
-        profile.put("windowPreferenceRate", Math.round(windowPref * 100));
-        profile.put("powerPreferenceRate", Math.round(powerPref * 100));
-        profile.put("lampPreferenceRate", Math.round(lampPref * 100));
+        profile.put("windowPreferenceRate", histTotal == 0 ? null : Math.round(100.0 * histWindow / histTotal));
+        profile.put("powerPreferenceRate", histTotal == 0 ? null : Math.round(100.0 * histPower / histTotal));
+        profile.put("lampPreferenceRate", histTotal == 0 ? null : Math.round(100.0 * histLamp / histTotal));
         profile.put("favoriteRoomName", favRoomId != null && roomMap.containsKey(favRoomId)
-                ? roomMap.get(favRoomId).getRoomName() : "均衡分布");
+                ? roomMap.get(favRoomId).getRoomName() : "暂无使用记录");
         profile.put("manualTags", manualTags);
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
@@ -197,6 +214,18 @@ public class SmartIntelligenceService {
         out.put("userProfile", profile);
         out.put("recommendations", selected);
         return out;
+    }
+
+    private String neighborState(StudyRoom room, Seat seat, int direction,
+                                 Map<String, Seat> grid, Set<Long> busySeatIds) {
+        int col = seat.getColIdx() + direction;
+        if (col < 1) return "NONE";
+        // 每张研讨桌每边两席，第二列与第三列之间为过道。
+        if ("DISCUSSION".equals(room.getRoomType()) && (col - 1) / 2 != (seat.getColIdx() - 1) / 2) return "NONE";
+        Seat neighbor = grid.get(room.getId() + ":" + seat.getRowIdx() + ":" + col);
+        if (neighbor == null) return "NONE";
+        if (!"AVAILABLE".equals(neighbor.getStatus())) return "MAINTENANCE";
+        return busySeatIds.contains(neighbor.getId()) ? "BUSY" : "FREE";
     }
 
     private List<Map<String, Object>> pickDiverseRecommendations(List<Map<String, Object>> pool,
@@ -285,41 +314,26 @@ public class SmartIntelligenceService {
 
         String badge;
         String text;
-        if ("FAMILIAR".equals(angle)) {
-            if (rep > 0) {
-                badge = "常坐熟座";
-                text = String.format("你近期曾 %d 次预约此座，位于 %s 室第 %d 排%s，桌面电源与照明齐全",
-                        rep, roomCode, rowIdx, win ? "靠窗侧" : "内侧");
-            } else {
-                badge = "常去偏好区";
-                text = String.format("贴合你常去 %s 室的习惯（近 %d 次中占 %d 次），%s",
-                        roomCode, Math.max(1, histTotal), rFreq,
-                        (win && pwr) ? "兼具自然采光与独立插座" : (pwr ? "配备双口供电插座" : "桌面宽敞安静"));
-            }
-        } else if ("QUIET_NEIGHBOR".equals(angle)) {
-            badge = fn == 2 ? "邻座全空 · 低干扰" : "内侧安静位";
-            text = String.format("第 %d 排第 %d 列%s，远离门口主过道走动干扰%s",
-                    rowIdx, colIdx,
-                    fn == 2 ? "左右相邻座位当前时段均无预约" : "单侧邻座空闲",
-                    lmp ? "，配独立护眼台灯" : "");
+        if ("FAMILIAR".equals(angle) && rep > 0) {
+            badge = "常用座位";
+            text = String.format("近 60 天你使用过这个座位 %d 次，所选时段可约。", rep);
+        } else if ("FAMILIAR".equals(angle) && rFreq > 0) {
+            badge = "常去自习室";
+            text = String.format("最近 %d 次有效使用记录中，有 %d 次在 %s 室。", histTotal, rFreq, roomCode);
+        } else if ("QUIET_NEIGHBOR".equals(angle) && fn == 2) {
+            badge = "双侧空闲";
+            text = String.format("第 %d 排第 %d 列，所选时段左右两侧均没有相邻预约。", rowIdx, colIdx);
         } else if ("PEAK_SHIFT_SLACK".equals(angle)) {
-            badge = "错峰宽松备选";
-            text = String.format("%s 室当前余座充足（空余 %d 座，空闲率 %d%%），%s，适合避开热门楼层拥挤",
-                    roomCode, freeInRoom, Math.round(slack * 100),
-                    pwr ? "同配桌面插座" : "通风采光良好");
-        } else if ("FACILITY_LIGHT".equals(angle)) {
-            badge = win ? "采光窗边位" : "设施均衡位";
-            List<String> eq = new ArrayList<String>();
-            if (win) eq.add("南向自然采光");
-            if (pwr) eq.add("桌面电源");
-            if (lmp) eq.add("护眼灯");
-            text = String.format("位于 %s 室 %s（%d排%d列），具备%s",
-                    roomCode, c.get("zoneLabel"), rowIdx, colIdx,
-                    eq.isEmpty() ? "标准阅读桌面" : String.join("与", eq));
+            badge = "错峰备选";
+            text = String.format("所选时段 %s 室还有 %d 个可约座位，约占可用座位的 %d%%。", roomCode, freeInRoom, Math.round(slack * 100));
         } else {
-            badge = "即约空闲位";
-            text = String.format("%s 室第 %d 排第 %d 列当前时段全程空闲，落座后可直接扫码签到",
-                    roomCode, rowIdx, colIdx);
+            badge = win ? "靠窗位置" : (lmp ? "配备台灯" : "时段匹配");
+            List<String> equipment = new ArrayList<>();
+            if (win) equipment.add("靠窗");
+            if (pwr) equipment.add("桌面电源");
+            if (lmp) equipment.add("台灯");
+            text = String.format("%s 室第 %d 排第 %d 列，%s。", roomCode, rowIdx, colIdx,
+                    equipment.isEmpty() ? "所选时段可约" : String.join("、", equipment));
         }
         c.put("recommendTag", badge);
         c.put("reasonText", text);
@@ -345,41 +359,27 @@ public class SmartIntelligenceService {
                 }
             }
         }
-        if (totalCapacity <= 0) totalCapacity = 20;
+        if (totalCapacity <= 0) throw new BusinessException("当前没有可用于预测的开放座位");
 
-        List<Reservation> history = reservationMapper.findRecentAll(28);
-        // 按升序日期整理近28天每日各小时的真实活跃占座序列
-        TreeMap<LocalDate, int[]> seriesByDate = new TreeMap<LocalDate, int[]>();
-        for (int d = 28; d >= 1; d--) {
-            seriesByDate.put(LocalDate.now().minusDays(d), new int[24]);
+        LocalDate today = LocalDate.now();
+        LocalDate cutoff = date.isBefore(today) ? date : today;
+        Set<Long> openIds = new HashSet<>();
+        for (StudyRoom room : rooms) if (roomId == null || roomId.equals(room.getId())) openIds.add(room.getId());
+        // 仅采用有有效预约记录的历史日期。按分钟扫描并发峰值，连续的两笔半小时预约不算两张座位。
+        Map<LocalDate, int[]> events = new TreeMap<>();
+        for (Reservation r : reservationMapper.findRecentAll(28)) {
+            if (!openIds.contains(r.getRoomId()) || !r.getReserveDate().isBefore(cutoff)) continue;
+            if (r.getReserveDate().isBefore(today.minusDays(28)) || "CANCELLED".equals(r.getStatus()) || "NO_SHOW_VIOLATION".equals(r.getStatus())) continue;
+            addInterval(events.computeIfAbsent(r.getReserveDate(), k -> new int[1441]), r);
         }
-        for (Reservation r : history) {
-            if ("CANCELLED".equals(r.getStatus())) continue;
-            if (roomId != null && !roomId.equals(r.getRoomId())) continue;
-            if (!r.getReserveDate().isBefore(LocalDate.now())) continue;
-            int[] arr = seriesByDate.get(r.getReserveDate());
-            if (arr == null) continue;
-            int sh = r.getStartTime().getHour();
-            int eh = r.getEndTime().getHour() + (r.getEndTime().getMinute() > 0 ? 1 : 0);
-            for (int h = Math.max(7, sh); h < Math.min(23, eh); h++) {
-                arr[h]++;
-            }
+        TreeMap<LocalDate, int[]> seriesByDate = new TreeMap<>();
+        events.forEach((day, changes) -> seriesByDate.put(day, hourlyPeaks(changes)));
+        int[] targetEvents = new int[1441];
+        for (Reservation r : reservationMapper.findActiveByDate(date)) {
+            if (openIds.contains(r.getRoomId())) addInterval(targetEvents, r);
         }
-
-        // 计算校园自习基准时段典型负荷曲线先验（结合真实样本做贝叶斯收缩，使小样本与大样本下均平滑真实）
-        double roomHeatFactor = "QUIET".equals(roomType) ? 1.22 : ("POWER".equals(roomType) ? 1.10 : ("DISCUSSION".equals(roomType) ? 0.78 : 0.94));
-        double weekendFactor = (targetDow == DayOfWeek.SATURDAY || targetDow == DayOfWeek.SUNDAY) ? 1.08 : 0.98;
-
-        List<Reservation> actualOnTarget = reservationMapper.findActiveByDate(date);
-        int[] actualHourly = new int[24];
-        for (Reservation r : actualOnTarget) {
-            if (roomId != null && !roomId.equals(r.getRoomId())) continue;
-            int sh = r.getStartTime().getHour();
-            int eh = r.getEndTime().getHour() + (r.getEndTime().getMinute() > 0 ? 1 : 0);
-            for (int h = Math.max(7, sh); h < Math.min(23, eh); h++) {
-                actualHourly[h]++;
-            }
-        }
+        int[] actualHourly = hourlyPeaks(targetEvents);
+        boolean hasHistory = !seriesByDate.isEmpty();
 
         // Holt 双参数指数平滑 (alpha=0.36, beta=0.15) + 同星期季节系数 S_dow
         final double alpha = 0.36;
@@ -388,7 +388,7 @@ public class SmartIntelligenceService {
         int peakHour = 15;
         double peakRate = -1;
 
-        for (int h = 8; h <= 22; h++) {
+        for (int h = 8; h < 21; h++) {
             double level = 0.0;
             double trend = 0.0;
             boolean inited = false;
@@ -418,27 +418,18 @@ public class SmartIntelligenceService {
                 }
             }
 
-            double globalMean = allCnt > 0 ? allSum / allCnt : 1.0;
+            double globalMean = allCnt > 0 ? allSum / allCnt : 0.0;
             double dowMean = dowCnt > 0 ? dowSum / dowCnt : globalMean;
             double seasonalRatio = globalMean > 0.05 ? Math.max(0.75, Math.min(1.35, dowMean / globalMean)) : 1.0;
 
             double holtRaw = Math.max(0.0, (level + trend) * seasonalRatio);
-            // 结合房间物理容量先验曲线做平滑校准，确保与真实预约样本严格单调正相关
-            double priorRatio = typicalCampusCurve(h) * roomHeatFactor * weekendFactor;
-            double sampleDensityRatio = Math.min(1.0, (holtRaw * (roomId == null ? 2.6 : 2.9)) / totalCapacity);
-            double blendedRatio = 0.55 * sampleDensityRatio + 0.45 * priorRatio;
-            double actualRatio = actualHourly[h] * 1.0 / totalCapacity;
-            double finalRate = Math.min(96.0, Math.max(actualRatio * 100.0, Math.round(blendedRatio * 1000.0) / 10.0));
-
-            // 计算样本波动标准差用于区间上下界
+            double actualPct = Math.min(100.0, actualHourly[h] * 100.0 / totalCapacity);
+            double finalRate = Math.round(Math.min(100.0, Math.max(actualPct, holtRaw * 100.0 / totalCapacity)) * 10) / 10.0;
             double variance = 0.0;
-            for (Double sv : samples) {
-                double diff = (sv - globalMean);
-                variance += diff * diff;
-            }
-            double stdPct = samples.size() > 1 ? Math.min(12.0, Math.sqrt(variance / samples.size()) * 4.5 + 3.5) : 5.0;
-            double lowerBand = Math.max(actualRatio * 100.0, Math.round(Math.max(5.0, finalRate - stdPct) * 10.0) / 10.0);
-            double upperBand = Math.round(Math.min(98.0, finalRate + stdPct) * 10.0) / 10.0;
+            for (double value : samples) variance += (value - globalMean) * (value - globalMean);
+            double stdPct = samples.size() > 1 ? Math.sqrt(variance / samples.size()) * 100.0 / totalCapacity : 0.0;
+            double lowerBand = Math.round(Math.max(actualPct, finalRate - stdPct) * 10) / 10.0;
+            double upperBand = Math.round(Math.min(100.0, finalRate + stdPct) * 10) / 10.0;
 
             int estFree = Math.max(0, totalCapacity - (int) Math.round(totalCapacity * finalRate / 100.0));
             String levelLabel = finalRate >= 72 ? "拥挤" : (finalRate >= 48 ? "适中" : "宽松");
@@ -462,8 +453,7 @@ public class SmartIntelligenceService {
 
         // 周一至周日 × 4 时段热力矩阵
         String[] dayNames = {"周一", "周二", "周三", "周四", "周五", "周六", "周日"};
-        int[][] slotBounds = {{8, 12}, {12, 15}, {15, 18}, {18, 22}};
-        double[] slotPriors = {0.48, 0.56, 0.76, 0.64};
+        int[][] slotBounds = {{8, 12}, {12, 15}, {15, 18}, {18, 21}};
         List<Map<String, Object>> heatmap = new ArrayList<Map<String, Object>>();
         for (int dow = 1; dow <= 7; dow++) {
             Map<String, Object> row = new LinkedHashMap<String, Object>();
@@ -480,17 +470,15 @@ public class SmartIntelligenceService {
                     sum += (slotSum * 1.0 / (b[1] - b[0]));
                     cnt++;
                 }
-                double sampleR = cnt > 0 ? Math.min(1.0, (sum / cnt) * (roomId == null ? 2.6 : 2.9) / totalCapacity) : 0.3;
-                double wkFactor = (dow >= 6) ? 1.06 : 0.98;
-                double pct = Math.min(95.0, Math.round((0.55 * sampleR + 0.45 * slotPriors[si] * roomHeatFactor * wkFactor) * 1000.0) / 10.0);
-                values.add(pct);
+                values.add(cnt == 0 ? null : Math.min(100.0, Math.round(sum * 1000.0 / cnt / totalCapacity) / 10.0));
             }
             row.put("slots", values);
             heatmap.add(row);
         }
 
-        String advisory = String.format("%s（%s）%s 预计峰值出现在 %02d:00–%02d:00（约 %.1f%%），上午 08:00–11:00 与晚间 20:00 后余座更宽裕。",
-                date, dayNames[targetDow.getValue() - 1], roomLabel, peakHour, Math.min(22, peakHour + 2), Math.max(0, peakRate));
+        String advisory = hasHistory
+                ? String.format("参考近 28 天内有记录的 %d 天和已锁座情况，%02d:00–%02d:00 预计峰值 %.1f%%。", seriesByDate.size(), peakHour, peakHour + 1, peakRate)
+                : "暂无历史样本，仅展示所选日期已锁座情况。";
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("roomId", roomId);
@@ -498,6 +486,7 @@ public class SmartIntelligenceService {
         out.put("date", date.toString());
         out.put("capacity", totalCapacity);
         out.put("sampleDays", seriesByDate.size());
+        out.put("hasHistory", hasHistory);
         out.put("peakHour", String.format("%02d:00", peakHour));
         out.put("peakRate", Math.max(0, peakRate));
         out.put("advisory", advisory);
@@ -523,6 +512,11 @@ public class SmartIntelligenceService {
         out.put("crowded", selectedPeak >= 66.0);
 
         // 搜索同日同时段更宽松的替代自习室
+        if (selectedPeak < 66.0) {
+            out.put("hasSuggestion", false);
+            out.put("message", currentFc.get("advisory"));
+            return out;
+        }
         List<StudyRoom> openRooms = studyRoomMapper.findAll(true);
         StudyRoom bestAltRoom = null;
         double bestAltRate = selectedPeak;
@@ -531,24 +525,24 @@ public class SmartIntelligenceService {
             if (st.isBefore(r.getOpenTime()) || et.isAfter(r.getCloseTime())) continue;
             Map<String, Object> rFc = forecastCrowd(r.getId(), targetDate);
             double rPeak = maxRateInWindow((List<Map<String, Object>>) rFc.get("hourlyForecast"), st, et);
-            if (rPeak < bestAltRate - 10.0) {
+            if (rPeak < selectedPeak - 10.0 && rPeak < bestAltRate) {
                 bestAltRate = rPeak;
                 bestAltRoom = r;
             }
         }
 
-        // 搜索同房间更宽松的错峰时段（早间 08:30-12:00 或 晚间 18:30-21:30）
+        // 搜索同房间更宽松的错峰时段（早间 08:30-12:00 或 晚间 18:00-21:00）
         LocalTime[][] candidateSlots = {
             {LocalTime.of(8, 30), LocalTime.of(12, 0)},
-            {LocalTime.of(18, 30), LocalTime.of(21, 30)}
+            {LocalTime.of(18, 0), LocalTime.of(21, 0)}
         };
         String bestShiftStart = null;
         String bestShiftEnd = null;
         double bestShiftRate = selectedPeak;
         for (LocalTime[] cs : candidateSlots) {
-            if (targetDate.equals(LocalDate.now()) && cs[1].isBefore(LocalTime.now().plusMinutes(30))) continue;
+            if (targetDate.equals(LocalDate.now()) && cs[0].isBefore(LocalTime.now())) continue;
             double sPeak = maxRateInWindow((List<Map<String, Object>>) currentFc.get("hourlyForecast"), cs[0], cs[1]);
-            if (sPeak < bestShiftRate - 12.0) {
+            if (sPeak < selectedPeak - 12.0 && sPeak < bestShiftRate) {
                 bestShiftRate = sPeak;
                 bestShiftStart = cs[0].toString().substring(0, 5);
                 bestShiftEnd = cs[1].toString().substring(0, 5);
@@ -576,15 +570,15 @@ public class SmartIntelligenceService {
             out.put("actionLabel", "改选 " + bestShiftStart + "–" + bestShiftEnd);
         } else {
             out.put("hasSuggestion", false);
-            out.put("message", String.format("当前时段预计占用率约 %.0f%%，余座充裕，可直接选座预约", selectedPeak));
+            out.put("message", String.format("当前时段峰值约 %.0f%%，请以座位图实时状态为准", selectedPeak));
         }
         return out;
     }
 
     private double maxRateInWindow(List<Map<String, Object>> hourly, LocalTime st, LocalTime et) {
-        if (hourly == null || hourly.isEmpty()) return 45.0;
+        if (hourly == null || hourly.isEmpty()) throw new BusinessException("该时段缺少负荷数据");
         int sh = st.getHour();
-        int eh = Math.max(sh + 1, et.getHour());
+        int eh = et.getHour() + (et.getMinute() == 0 ? 0 : 1);
         double max = 0.0;
         for (Map<String, Object> pt : hourly) {
             int h = ((Number) pt.get("hourNum")).intValue();
@@ -592,27 +586,25 @@ public class SmartIntelligenceService {
                 max = Math.max(max, ((Number) pt.get("predictedRate")).doubleValue());
             }
         }
-        return max > 0 ? max : 45.0;
+        return max;
     }
 
-    private double typicalCampusCurve(int h) {
-        switch (h) {
-            case 8: return 0.34;
-            case 9: return 0.54;
-            case 10: return 0.68;
-            case 11: return 0.58;
-            case 12: return 0.38;
-            case 13: return 0.48;
-            case 14: return 0.74;
-            case 15: return 0.82;
-            case 16: return 0.79;
-            case 17: return 0.64;
-            case 18: return 0.46;
-            case 19: return 0.71;
-            case 20: return 0.69;
-            case 21: return 0.52;
-            default: return 0.30;
+    private static void addInterval(int[] changes, Reservation r) {
+        int start = Math.max(480, r.getStartTime().toSecondOfDay() / 60);
+        int end = Math.min(1260, r.getEndTime().toSecondOfDay() / 60);
+        if (start >= end) return;
+        changes[start]++;
+        changes[end]--;
+    }
+
+    private static int[] hourlyPeaks(int[] changes) {
+        int[] peaks = new int[24];
+        int current = 0;
+        for (int minute = 480; minute < 1260; minute++) {
+            current += changes[minute];
+            peaks[minute / 60] = Math.max(peaks[minute / 60], current);
         }
+        return peaks;
     }
 
     /**
@@ -651,7 +643,7 @@ public class SmartIntelligenceService {
 
         // 若识别为连续多日学习计划，同步输出多日错峰最优排程单
         if (planDays > 1) {
-            out.put("studyPlan", buildMultiDayStudyPlan(userId, date, planDays, st, et, roomType, preferWindow, preferPower));
+            out.put("studyPlan", buildMultiDayStudyPlan(userId, date, planDays, st, et, roomType, preferWindow, preferPower, null, floor, preferLamp));
         }
         return out;
     }
@@ -663,50 +655,48 @@ public class SmartIntelligenceService {
     public List<Map<String, Object>> buildMultiDayStudyPlan(Long userId, LocalDate startDate, int days,
                                                             LocalTime startTime, LocalTime endTime,
                                                             String roomType, Boolean preferWindow, Boolean preferPower) {
-        LocalDate base = startDate != null ? startDate : LocalDate.now();
-        int span = Math.max(1, Math.min(3, days));
+        return buildMultiDayStudyPlan(userId, startDate, days, startTime, endTime, roomType, preferWindow, preferPower, null, null, null);
+    }
+
+    @SuppressWarnings("unchecked")
+    public List<Map<String, Object>> buildMultiDayStudyPlan(Long userId, LocalDate startDate, int days,
+            LocalTime startTime, LocalTime endTime, String roomType, Boolean preferWindow, Boolean preferPower,
+            Long roomId, Integer floor, Boolean preferLamp) {
+        LocalDate today = LocalDate.now();
+        LocalDate base = startDate == null ? today.plusDays(1) : startDate;
+        if (days < 1 || days > 3) throw new BusinessException("单次可规划 1 至 3 天");
+        if (startTime.isBefore(LocalTime.of(8, 0)) || endTime.isAfter(LocalTime.of(21, 0)) || java.time.Duration.between(startTime, endTime).toMinutes() < 30)
+            throw new BusinessException("请在 08:00 至 21:00 内选择至少 30 分钟");
         List<StudyRoom> openRooms = studyRoomMapper.findAll(true);
-        List<Map<String, Object>> planItems = new ArrayList<Map<String, Object>>();
-
-        for (int i = 0; i < span; i++) {
+        List<Map<String, Object>> planItems = new ArrayList<>();
+        for (int i = 0; i < days; i++) {
             LocalDate d = base.plusDays(i);
-            if (d.isAfter(LocalDate.now().plusDays(3))) break;
-            if (d.equals(LocalDate.now()) && endTime.isBefore(LocalTime.now().plusMinutes(20))) continue;
-
-            // 对符合分区的自习室计算当日目标时段的预测峰值，优先挑选负荷更低且有匹配空座的自习室
-            Long bestRoomId = null;
-            double lowestCrowd = 999.0;
+            if (d.isAfter(today.plusDays(3))) break;
+            if (d.isBefore(today) || (d.equals(today) && startTime.isBefore(LocalTime.now()))) continue;
+            Map<String, Object> best = null;
+            double lowest = Double.POSITIVE_INFINITY;
             for (StudyRoom r : openRooms) {
+                if (roomId != null && !roomId.equals(r.getId())) continue;
+                if (floor != null && !floor.equals(r.getFloor())) continue;
                 if (roomType != null && !roomType.isEmpty() && !roomType.equals(r.getRoomType())) continue;
                 if (startTime.isBefore(r.getOpenTime()) || endTime.isAfter(r.getCloseTime())) continue;
+                Map<String, Object> rec = recommendSeats(userId, d, startTime, endTime, r.getId(), floor, roomType, preferWindow, preferPower, preferLamp, 1);
+                List<Map<String, Object>> seats = (List<Map<String, Object>>) rec.get("recommendations");
+                if (seats.isEmpty()) continue;
                 Map<String, Object> fc = forecastCrowd(r.getId(), d);
-                double pk = maxRateInWindow((List<Map<String, Object>>) fc.get("hourlyForecast"), startTime, endTime);
-                if (pk < lowestCrowd) {
-                    lowestCrowd = pk;
-                    bestRoomId = r.getId();
-                }
+                double peak = maxRateInWindow((List<Map<String, Object>>) fc.get("hourlyForecast"), startTime, endTime);
+                if (peak >= lowest) continue;
+                lowest = peak;
+                best = new LinkedHashMap<>();
+                best.put("dayIndex", i + 1);
+                best.put("date", d.toString());
+                best.put("startTime", startTime.toString().substring(0, 5));
+                best.put("endTime", endTime.toString().substring(0, 5));
+                best.put("predictedPeakRate", peak);
+                best.put("sampleDays", fc.get("sampleDays"));
+                best.put("seat", seats.get(0));
             }
-
-            Map<String, Object> dayRec = recommendSeats(userId, d, startTime, endTime, bestRoomId, null, null,
-                    Boolean.TRUE.equals(preferWindow) ? true : null,
-                    Boolean.TRUE.equals(preferPower) ? true : null, null, 2);
-            List<Map<String, Object>> list = (List<Map<String, Object>>) dayRec.get("recommendations");
-            if (list.isEmpty()) {
-                dayRec = recommendSeats(userId, d, startTime, endTime, null, null, null, null,
-                        Boolean.TRUE.equals(preferPower) ? true : null, null, 2);
-                list = (List<Map<String, Object>>) dayRec.get("recommendations");
-            }
-            if (!list.isEmpty()) {
-                Map<String, Object> topSeat = list.get(0);
-                Map<String, Object> step = new LinkedHashMap<String, Object>();
-                step.put("dayIndex", i + 1);
-                step.put("date", d.toString());
-                step.put("startTime", startTime.toString().substring(0, 5));
-                step.put("endTime", endTime.toString().substring(0, 5));
-                step.put("predictedPeakRate", lowestCrowd < 900 ? lowestCrowd : 48.0);
-                step.put("seat", topSeat);
-                planItems.add(step);
-            }
+            if (best != null) planItems.add(best);
         }
         return planItems;
     }
@@ -772,7 +762,7 @@ public class SmartIntelligenceService {
     public Map<String, Object> getAdminAnalytics(int days) {
         List<Map<String, Object>> roomStats = reservationMapper.countByRoomLastDays(days);
         List<Map<String, Object>> sourceStats = reservationMapper.countBySourceLastDays(days);
-        List<Map<String, Object>> dailyTrend = reservationMapper.countDailyTrendLastDays(Math.min(days, 14));
+        List<Map<String, Object>> dailyTrend = reservationMapper.countDailyTrendLastDays(days);
         List<Map<String, Object>> hotSeats = reservationMapper.findHotSeatsLastDays(days, 8);
         List<Map<String, Object>> anomalies = detectAnomalies(days);
 
@@ -815,6 +805,7 @@ public class SmartIntelligenceService {
         overview.put("todayTempLeave", todayLeave);
         overview.put("todayPending", todayPending);
         overview.put("anomalyCount", anomalies.size());
+        overview.put("syncedAt", LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")));
 
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("overview", overview);
@@ -848,7 +839,7 @@ public class SmartIntelligenceService {
 
         List<Map<String, String>> structuredMetrics = new ArrayList<Map<String, String>>();
         structuredMetrics.add(kvRow("空间总服务吞吐", overview.get("totalReservations") + " 人次 / " + overview.get("totalStudyHours") + " 学时", "全馆近 " + days + " 日有效资源供给总量"));
-        structuredMetrics.add(kvRow("履约率 / 违约率", overview.get("completionRate") + "% / " + overview.get("violationRate") + "%", "15分钟签到与30分钟暂离自动释放生效中"));
+        structuredMetrics.add(kvRow("履约率 / 违约率", overview.get("completionRate") + "% / " + overview.get("violationRate") + "%", "开场前后 10 分钟扫码签到与 30 分钟暂离释放生效中"));
         structuredMetrics.add(kvRow("冷热负载极差比", loadRatio + " 倍", "最忙：" + busiestName + "；最宽松：" + quietestName));
         structuredMetrics.add(kvRow("主动调度采纳率", overview.get("smartSourceRate") + "%", "经推荐、自然语言排程与候补补位成交占比"));
 

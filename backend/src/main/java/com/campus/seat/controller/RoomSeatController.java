@@ -61,4 +61,14 @@ public class RoomSeatController {
     public Result<Seat> updateSeatStatus(@PathVariable Long seatId, @RequestBody Map<String, String> body) {
         return Result.ok("座位状态已更新", roomSeatService.updateSeatStatus(seatId, body.get("status")));
     }
+
+    @RequireRole({"ADMIN", "SUPER_ADMIN"})
+    @PutMapping("/seats/{seatId}/facilities")
+    public Result<Seat> updateSeatFacilities(@PathVariable Long seatId, @RequestBody Map<String, Object> body) {
+        Boolean hasWindow = body.get("hasWindow") instanceof Boolean ? (Boolean) body.get("hasWindow") : null;
+        Boolean hasPower = body.get("hasPower") instanceof Boolean ? (Boolean) body.get("hasPower") : null;
+        Boolean hasLamp = body.get("hasLamp") instanceof Boolean ? (Boolean) body.get("hasLamp") : null;
+        String zoneLabel = body.get("zoneLabel") != null ? String.valueOf(body.get("zoneLabel")) : null;
+        return Result.ok("座位设施已更新", roomSeatService.updateSeatFacilities(seatId, hasWindow, hasPower, hasLamp, zoneLabel));
+    }
 }

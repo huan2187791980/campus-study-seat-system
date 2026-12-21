@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.campus.seat.mapper.StudyTeamMapper">
+    <sql id="SelectTeam">
+        SELECT t.*,
+               u.real_name AS leader_name,
+               rm.room_name AS room_name,
+               rm.room_code AS room_code
+        FROM study_team t
+        INNER JOIN sys_user u ON t.leader_id = u.id
+        INNER JOIN study_room rm ON t.room_id = rm.id
+    </sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO study_team (team_code, leader_id, room_id, reserve_date, start_time, end_time, member_limit, seat_ids, seat_nos, claimed_count, status)
+        VALUES (#{teamCode}, #{leaderId}, #{roomId}, #{reserveDate}, #{startTime}, #{endTime}, #{memberLimit}, #{seatIds}, #{seatNos}, #{claimedCount}, #{status})
+    </insert>
+
+    <select id="findByCode" resultType="com.campus.seat.entity.StudyTeam">
+        <include refid="SelectTeam"/>
+        WHERE t.team_code = #{teamCode}
+    </select>
+
+    <select id="findByCodeForUpdate" resultType="com.campus.seat.entity.StudyTeam">
+        SELECT * FROM study_team WHERE team_code = #{teamCode} FOR UPDATE
+    </select>
+
+    <select id="findByUser" resultType="com.campus.seat.entity.StudyTeam">
+        <include refid="SelectTeam"/>
+        WHERE t.leader_id = #{userId}
+           OR EXISTS (SELECT 1 FROM reservation r WHERE r.team_code = t.team_code AND r.user_id = #{userId})
+        ORDER BY t.created_at DESC
+        LIMIT 20
+    </select>
+
+    <update id="updateClaimedAndStatus">
+        UPDATE study_team SET claimed_count = #{claimedCount}, status = #{status} WHERE id = #{id}
+    </update>
+</mapper>

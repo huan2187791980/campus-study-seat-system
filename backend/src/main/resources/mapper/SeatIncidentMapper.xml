@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.campus.seat.mapper.SeatIncidentMapper">
+
+    <sql id="SelectJoined">
+        SELECT i.*,
+               rep.real_name AS reporter_name,
+               rep.student_no AS reporter_student_no,
+               rm.room_name AS room_name,
+               rm.room_code AS room_code,
+               s.seat_no AS seat_no,
+               sus.real_name AS suspect_user_name,
+               sus.student_no AS suspect_student_no,
+               rs.seat_no AS reassigned_seat_no,
+               h.real_name AS handler_name
+        FROM seat_incident i
+        INNER JOIN sys_user rep ON i.reporter_id = rep.id
+        INNER JOIN study_room rm ON i.room_id = rm.id
+        INNER JOIN seat s ON i.seat_id = s.id
+        LEFT JOIN sys_user sus ON i.suspect_user_id = sus.id
+        LEFT JOIN seat rs ON i.reassigned_seat_id = rs.id
+        LEFT JOIN sys_user h ON i.handler_id = h.id
+    </sql>
+
+    <select id="findById" resultType="com.campus.seat.entity.SeatIncident">
+        <include refid="SelectJoined"/>
+        WHERE i.id = #{id}
+    </select>
+
+    <select id="findAll" resultType="com.campus.seat.entity.SeatIncident">
+        <include refid="SelectJoined"/>
+        <where>
+            <if test="status != null and status != ''">
+                i.status = #{status}
+            </if>
+        </where>
+        ORDER BY CASE WHEN i.status = 'PENDING' THEN 0 ELSE 1 END ASC, i.created_at DESC
+        <if test="limit != null and limit > 0">
+            LIMIT #{limit}
+        </if>
+    </select>
+
+    <select id="findByReporter" resultType="com.campus.seat.entity.SeatIncident">
+        <include refid="SelectJoined"/>
+        WHERE i.reporter_id = #{reporterId}
+        ORDER BY i.created_at DESC
+        <if test="limit != null and limit > 0">
+            LIMIT #{limit}
+        </if>
+    </select>
+
+    <select id="countPending" resultType="int">
+        SELECT COUNT(1) FROM seat_incident WHERE status = 'PENDING'
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO seat_incident (
+            incident_no, reporter_id, room_id, seat_id, reporter_reservation_id,
+            suspect_user_id, suspect_reservation_id, incident_type, description,
+            reassigned_seat_id, status, penalty_points
+        ) VALUES (
+            #{incidentNo}, #{reporterId}, #{roomId}, #{seatId}, #{reporterReservationId},
+            #{suspectUserId}, #{suspectReservationId}, #{incidentType}, #{description},
+            #{reassignedSeatId}, #{status}, #{penaltyPoints}
+        )
+    </insert>
+
+    <update id="updateHandled">
+        UPDATE seat_incident
+        SET status = #{status},
+            penalty_points = #{penaltyPoints},
+            handler_id = #{handlerId},
+            handle_note = #{handleNote},
+            handled_at = #{handledAt}
+        WHERE id = #{id}
+    </update>
+</mapper>

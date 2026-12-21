@@ -13,6 +13,7 @@ public interface UserMapper {
     List<User> findAll(@Param("role") String role, @Param("keyword") String keyword);
     int insert(User user);
     int updateCreditScore(@Param("id") Long id, @Param("creditScore") Integer creditScore);
+    int updatePasswordHash(@Param("id") Long id, @Param("passwordHash") String passwordHash);
     int updateStatus(@Param("id") Long id, @Param("status") Integer status);
     int updatePreferTags(@Param("id") Long id, @Param("preferTags") String preferTags);
 }

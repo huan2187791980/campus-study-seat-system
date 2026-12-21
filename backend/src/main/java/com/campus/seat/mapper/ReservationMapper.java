@@ -16,6 +16,7 @@ public interface ReservationMapper {
     Reservation findByIdForUpdate(@Param("id") Long id);
     List<Reservation> findActiveByRoomAndDate(@Param("roomId") Long roomId, @Param("reserveDate") LocalDate reserveDate);
     List<Reservation> findActiveBySeatAndDate(@Param("seatId") Long seatId, @Param("reserveDate") LocalDate reserveDate);
+    List<Reservation> findHolds(@Param("date") LocalDate date);
     List<Reservation> findActiveByDate(@Param("reserveDate") LocalDate reserveDate);
     int countSeatOverlap(@Param("seatId") Long seatId,
                          @Param("reserveDate") LocalDate reserveDate,
@@ -37,9 +38,18 @@ public interface ReservationMapper {
     int insert(Reservation reservation);
     int updateStatusAndTimes(Reservation reservation);
     int extendReservation(@Param("id") Long id, @Param("newEndTime") LocalTime newEndTime, @Param("version") Integer version);
+    int reassignSeat(@Param("id") Long id, @Param("newSeatId") Long newSeatId, @Param("remark") String remark, @Param("version") Integer version);
+    Reservation findLatestEndedOnSeatToday(@Param("seatId") Long seatId, @Param("today") LocalDate today, @Param("excludeUserId") Long excludeUserId);
+    List<Reservation> findAllActiveLive(@Param("today") LocalDate today, @Param("roomId") Long roomId, @Param("status") String status);
+    Map<String, Object> countTodayPulse(@Param("today") LocalDate today);
     List<Map<String, Object>> countByRoomLastDays(@Param("days") int days);
     List<Map<String, Object>> countBySourceLastDays(@Param("days") int days);
     List<Map<String, Object>> countDailyTrendLastDays(@Param("days") int days);
     List<Map<String, Object>> findHotSeatsLastDays(@Param("days") int days, @Param("limit") int limit);
     List<Map<String, Object>> findUserBehaviorStatsLastDays(@Param("days") int days);
+    List<Reservation> findByTeamCode(@Param("teamCode") String teamCode);
+    List<Map<String, Object>> findSeatHeatByRoom(@Param("roomId") Long roomId, @Param("days") int days);
+    List<Map<String, Object>> findUserDailyStudyHeatmap(@Param("userId") Long userId, @Param("days") int days);
+    List<Reservation> findStartingSoonPending(@Param("today") LocalDate today, @Param("fromTime") LocalTime fromTime, @Param("toTime") LocalTime toTime);
+    List<Reservation> findEndingSoonInUse(@Param("today") LocalDate today, @Param("fromTime") LocalTime fromTime, @Param("toTime") LocalTime toTime);
 }

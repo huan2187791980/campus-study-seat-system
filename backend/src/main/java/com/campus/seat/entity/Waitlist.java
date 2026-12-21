@@ -20,6 +20,13 @@ public class Waitlist {
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 
+    private Integer queuePosition;
+    public Integer getQueuePosition() { return queuePosition; }
+    public void setQueuePosition(Integer position) { this.queuePosition = position; }
+    public long getServerNowMs() { return System.currentTimeMillis(); }
+    public Long getDeadlineEpochMs() {
+        return offerDeadline == null ? null : offerDeadline.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
     private String roomName;
     private String offeredSeatNo;
     private String targetSeatNo;

@@ -4,6 +4,15 @@
 <mapper namespace="com.campus.seat.mapper.WaitlistMapper">
     <sql id="SelectWaitJoined">
         SELECT w.*,
+          CASE WHEN w.status = 'WAITING' THEN 1 + (
+              SELECT COUNT(*) FROM waitlist q
+              WHERE q.room_id=w.room_id AND q.reserve_date=w.reserve_date
+              AND q.start_time &lt; w.end_time AND q.end_time &gt; w.start_time
+              AND ((q.status='WAITING' AND (q.created_at &lt; w.created_at OR (q.created_at=w.created_at AND q.id &lt; w.id))
+                    AND (w.seat_id IS NULL OR q.seat_id=w.seat_id OR (q.seat_id IS NULL
+                         AND (q.prefer_window=0 OR ts.has_window=1) AND (q.prefer_power=0 OR ts.has_power=1))))
+                OR (q.status='OFFERED' AND (w.seat_id IS NULL OR q.offered_seat_id=w.seat_id)))
+          ) END AS queue_position,
                rm.room_name AS room_name,
                ts.seat_no AS target_seat_no,
                os.seat_no AS offered_seat_no
@@ -21,16 +30,29 @@
     <select id="findByUserId" resultType="com.campus.seat.entity.Waitlist">
         <include refid="SelectWaitJoined"/>
         WHERE w.user_id = #{userId}
-        ORDER BY w.created_at DESC
+        ORDER BY CASE w.status WHEN 'OFFERED' THEN 0 WHEN 'WAITING' THEN 1 ELSE 2 END,
+                 w.offer_deadline IS NULL, CASE WHEN w.status='OFFERED' THEN w.offer_deadline END, w.created_at DESC,w.id DESC
     </select>
 
-    <select id="findWaitingCandidates" resultType="com.campus.seat.entity.Waitlist">
-        <include refid="SelectWaitJoined"/>
-        WHERE w.room_id = #{roomId}
-          AND w.reserve_date = #{reserveDate}
-          AND w.status = 'WAITING'
-        ORDER BY w.created_at ASC
+    <select id="findWaitingCandidates" resultType="com.campus.seat.entity.Waitlist" flushCache="true">
+        SELECT * FROM waitlist WHERE room_id=#{roomId} AND reserve_date=#{reserveDate} AND status='WAITING'
+        ORDER BY created_at,id FOR UPDATE
     </select>
+    <select id="lockById" resultType="com.campus.seat.entity.Waitlist" flushCache="true">
+        SELECT * FROM waitlist WHERE id=#{id} FOR UPDATE
+    </select>
+    <select id="lockUser" resultType="long" flushCache="true">
+        SELECT id FROM sys_user WHERE id=#{id} FOR UPDATE
+    </select>
+    <select id="overlapForUser" resultType="int">
+        SELECT COUNT(*) FROM waitlist WHERE user_id=#{w.userId} AND reserve_date=#{w.reserveDate}
+        AND start_time &lt; #{w.endTime} AND end_time &gt; #{w.startTime} AND status IN ('WAITING','OFFERED')
+    </select>
+    <update id="expireWaiting">
+        UPDATE waitlist SET status='EXPIRED' WHERE status='WAITING'
+        AND (TIMESTAMPADD(MINUTE,#{grace},TIMESTAMP(reserve_date,start_time)) &lt;= #{now}
+             OR TIMESTAMPADD(MINUTE,-10,TIMESTAMP(reserve_date,end_time)) &lt;= #{now})
+    </update>
 
     <select id="findExpiredOffers" resultType="com.campus.seat.entity.Waitlist">
         SELECT * FROM waitlist
@@ -43,11 +65,8 @@
         VALUES (#{userId}, #{roomId}, #{seatId}, #{reserveDate}, #{startTime}, #{endTime}, #{preferWindow}, #{preferPower}, #{status})
     </insert>
 
-    <update id="updateStatus">
-        UPDATE waitlist
-        SET status = #{status},
-            offered_seat_id = #{offeredSeatId},
-            offer_deadline = #{offerDeadline}
-        WHERE id = #{id}
+    <update id="change">
+        UPDATE waitlist SET status=#{next},offered_seat_id=#{w.offeredSeatId},offer_deadline=#{w.offerDeadline}
+        WHERE id=#{w.id} AND status=#{expected}
     </update>
 </mapper>

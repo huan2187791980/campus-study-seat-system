@@ -25,17 +25,23 @@ public class CreditService {
     private final ViolationAppealMapper appealMapper;
     private final ReservationMapper reservationMapper;
     private final AuthService authService;
+    private final NotificationService notificationService;
+    private final RealtimeEventService realtimeEventService;
 
     public CreditService(UserMapper userMapper,
                          CreditLogMapper creditLogMapper,
                          ViolationAppealMapper appealMapper,
                          ReservationMapper reservationMapper,
-                         AuthService authService) {
+                         AuthService authService,
+                         NotificationService notificationService,
+                         RealtimeEventService realtimeEventService) {
         this.userMapper = userMapper;
         this.creditLogMapper = creditLogMapper;
         this.appealMapper = appealMapper;
         this.reservationMapper = reservationMapper;
         this.authService = authService;
+        this.notificationService = notificationService;
+        this.realtimeEventService = realtimeEventService;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -78,8 +84,9 @@ public class CreditService {
         Map<String, Object> out = new LinkedHashMap<String, Object>();
         out.put("creditScore", user.getCreditScore());
         out.put("threshold", threshold);
+        out.put("completionReward", authService.getRuleInt("normal_complete_reward", 1));
         out.put("restricted", restricted);
-        out.put("levelLabel", user.getCreditScore() >= 90 ? "信用优秀" : (restricted ? "信用受限" : "信用良好"));
+        out.put("levelLabel", restricted ? "信用受限" : (user.getCreditScore() >= 90 ? "信用优秀" : "信用良好"));
         out.put("allowedAdvanceDays", restricted ? 1 : maxAdvanceDays);
         out.put("allowedSingleHours", restricted ? lowMaxHours : maxDailyHours);
         out.put("allowedDailyHours", restricted ? lowMaxHours * 2 : maxDailyHours);
@@ -148,6 +155,13 @@ public class CreditService {
                 approve ? "APPROVE_APPEAL" : "REJECT_APPEAL",
                 "APPEAL", String.valueOf(appealId),
                 (approve ? "通过申诉并返还" + points + "分：" : "驳回申诉：") + appeal.getReviewComment());
+        notificationService.send(appeal.getUserId(), "APPEAL",
+                approve ? "违约申诉已通过（返还 +" + points + " 分）" : "违约申诉未通过",
+                "管理员审核意见：" + (appeal.getReviewComment().isEmpty() ? (approve ? "情况属实，已返还信用分" : "核查违约属实，维持原判") : appeal.getReviewComment()),
+                "APPEAL", String.valueOf(appealId));
+        realtimeEventService.publishAfterCommit("APPEAL_REVIEWED",
+                reviewer.getRealName() + (approve ? " 通过申诉并返还 " + points + " 分" : " 驳回违约申诉"),
+                null, appeal.getUserId(), null);
         return appealMapper.findById(appealId);
     }
 }

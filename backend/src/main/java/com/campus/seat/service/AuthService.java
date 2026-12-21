@@ -80,6 +80,37 @@ public class AuthService {
         userMapper.updatePreferTags(userId, preferTags == null ? "" : preferTags.trim());
     }
 
+    public void resetPassword(String studentNo, String realName, String phone, String newPassword) {
+        String sno = studentNo == null ? "" : studentNo.trim();
+        User user = userMapper.findByStudentNo(sno);
+        if (user == null) {
+            throw new BusinessException(400, "未找到该学号对应的账号");
+        }
+        if (user.getStatus() != null && user.getStatus() == 0) {
+            throw new BusinessException(403, "账号已被禁用，请联系管理员处理");
+        }
+        if (!"STUDENT".equals(user.getRole())) {
+            throw new BusinessException(400, "管理员账号请通过信息化中心重置密码");
+        }
+        if (realName == null || !realName.trim().equals(user.getRealName())) {
+            throw new BusinessException(400, "学号与姓名核验不匹配");
+        }
+        String storedPhone = user.getPhone() == null ? "" : user.getPhone().trim();
+        if (!storedPhone.isEmpty()) {
+            String inputPhone = phone == null ? "" : phone.trim();
+            boolean exactMatch = storedPhone.equals(inputPhone);
+            boolean tail4Match = inputPhone.length() == 4 && storedPhone.endsWith(inputPhone);
+            if (!exactMatch && !tail4Match) {
+                throw new BusinessException(400, "预留手机号核验未通过（可输入完整手机号或后 4 位）");
+            }
+        }
+        if (newPassword == null || newPassword.length() < 6) {
+            throw new BusinessException(400, "新密码长度至少 6 位");
+        }
+        userMapper.updatePasswordHash(user.getId(), PasswordUtil.hash(newPassword));
+        recordLog(user.getId(), user.getRealName(), "RESET_PASSWORD", "USER", String.valueOf(user.getId()), "学生通过身份核验自助重置密码");
+    }
+
     public Map<String, String> getRuleMap() {
         List<RuleConfig> list = ruleConfigMapper.findAll();
         Map<String, String> map = new HashMap<String, String>();

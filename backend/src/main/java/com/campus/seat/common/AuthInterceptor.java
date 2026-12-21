@@ -22,9 +22,14 @@ public class AuthInterceptor implements HandlerInterceptor {
         if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
             return true;
         }
+        String token = null;
         String authHeader = request.getHeader("Authorization");
         if (authHeader != null && authHeader.startsWith("Bearer ")) {
-            String token = authHeader.substring(7).trim();
+            token = authHeader.substring(7).trim();
+        } else if (request.getParameter("token") != null && !request.getParameter("token").trim().isEmpty()) {
+            token = request.getParameter("token").trim();
+        }
+        if (token != null) {
             Map<String, Object> claims = jwtUtil.parseToken(token);
             if (claims != null) {
                 Long uid = ((Number) claims.get("uid")).longValue();

@@ -9,16 +9,21 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.MessageDigest;
 import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.time.LocalTime;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,6 +31,11 @@ import java.util.regex.Pattern;
 public class LlmClientService {
     private static final Logger log = LoggerFactory.getLogger(LlmClientService.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final File CACHE_FILE = new File(System.getProperty("java.io.tmpdir"), "campus_seat_llm_cache_v1.json");
+
+    private final ConcurrentHashMap<String, String> promptCache = new ConcurrentHashMap<String, String>();
+    private final AtomicInteger cacheHitCount = new AtomicInteger(0);
+    private final AtomicInteger remoteCallCount = new AtomicInteger(0);
 
     @Value("${app.llm.enabled:true}")
     private volatile boolean llmEnabled;
@@ -39,8 +49,12 @@ public class LlmClientService {
     @Value("${app.llm.model:deepseek-chat}")
     private volatile String model;
 
-    @Value("${app.llm.timeout-ms:12000}")
+    @Value("${app.llm.timeout-ms:6500}")
     private int timeoutMs;
+
+    public LlmClientService() {
+        loadPersistentCache();
+    }
 
     public boolean isExternalLlmConfigured() {
         return llmEnabled && apiKey != null && !apiKey.trim().isEmpty();
@@ -69,6 +83,9 @@ public class LlmClientService {
         m.put("configured", isExternalLlmConfigured());
         String k = apiKey == null ? "" : apiKey.trim();
         m.put("maskedKey", k.length() > 8 ? (k.substring(0, 4) + "****" + k.substring(k.length() - 4)) : (k.isEmpty() ? "" : "****"));
+        m.put("cacheHitCount", cacheHitCount.get());
+        m.put("remoteCallCount", remoteCallCount.get());
+        m.put("cacheEntries", promptCache.size());
         return m;
     }
 
@@ -87,7 +104,7 @@ public class LlmClientService {
                         + "\"preferWindow\":true/false,\"preferPower\":true/false,\"preferLamp\":true/false,"
                         + "\"avoidPeak\":true/false,\"planDays\":1到3的整数}。"
                         + "若未说明日期默认今天；若提到连续几天/未来三天学习计划则planDays设为对应天数；绝不编造座位号。";
-                String content = callChatCompletions(systemPrompt, query);
+                String content = callChatCompletionsCached(systemPrompt, query, 200);
                 String jsonStr = extractJsonBlock(content);
                 if (jsonStr != null) {
                     Map<String, Object> parsed = MAPPER.readValue(jsonStr, new TypeReference<Map<String, Object>>() {});
@@ -110,7 +127,7 @@ public class LlmClientService {
                 String systemPrompt = "你是高校自习空间运营与信用治理分析师。请根据给定的真实统计JSON，撰写一份320-460字的中文治理周报，"
                         + "严格分为「一、空间周转与负荷态势」「二、冷热失衡与错峰调度空间」「三、信用治理与违约干预建议」三节，"
                         + "语言客观克制，严禁空洞套话和Emoji，只引用给定真实数字。";
-                String content = callChatCompletions(systemPrompt, MAPPER.writeValueAsString(metrics));
+                String content = callChatCompletionsCached(systemPrompt, MAPPER.writeValueAsString(metrics), 520);
                 if (content != null && !content.trim().isEmpty()) {
                     return content.trim();
                 }
@@ -121,7 +138,26 @@ public class LlmClientService {
         return buildDataDrivenReport(metrics);
     }
 
-    private String callChatCompletions(String systemPrompt, String userPrompt) throws Exception {
+    private String callChatCompletionsCached(String systemPrompt, String userPrompt, int maxTokens) throws Exception {
+        String cacheKey = sha256(model + "|" + systemPrompt + "|" + userPrompt);
+        String cached = promptCache.get(cacheKey);
+        if (cached != null && !cached.isEmpty()) {
+            cacheHitCount.incrementAndGet();
+            return cached;
+        }
+        String fresh = callChatCompletions(systemPrompt, userPrompt, maxTokens);
+        if (fresh != null && !fresh.trim().isEmpty()) {
+            if (promptCache.size() > 300) {
+                promptCache.clear();
+            }
+            promptCache.put(cacheKey, fresh);
+            savePersistentCache();
+        }
+        return fresh;
+    }
+
+    private String callChatCompletions(String systemPrompt, String userPrompt, int maxTokens) throws Exception {
+        remoteCallCount.incrementAndGet();
         String endpoint = baseUrl.endsWith("/") ? baseUrl + "chat/completions" : baseUrl + "/chat/completions";
         URL url = new URL(endpoint);
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
@@ -134,7 +170,8 @@ public class LlmClientService {
 
         Map<String, Object> body = new LinkedHashMap<String, Object>();
         body.put("model", model);
-        body.put("temperature", 0.2);
+        body.put("temperature", 0.15);
+        body.put("max_tokens", maxTokens);
         List<Map<String, String>> messages = new ArrayList<Map<String, String>>();
         Map<String, String> m1 = new HashMap<String, String>();
         m1.put("role", "system");
@@ -164,6 +201,41 @@ public class LlmClientService {
         }
         JsonNode root = MAPPER.readTree(sb.toString());
         return root.path("choices").path(0).path("message").path("content").asText("");
+    }
+
+    private void loadPersistentCache() {
+        try {
+            if (CACHE_FILE.exists() && CACHE_FILE.length() < 2_000_000L) {
+                byte[] bytes = Files.readAllBytes(CACHE_FILE.toPath());
+                Map<String, String> map = MAPPER.readValue(bytes, new TypeReference<Map<String, String>>() {});
+                if (map != null) {
+                    promptCache.putAll(map);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private synchronized void savePersistentCache() {
+        try {
+            byte[] bytes = MAPPER.writeValueAsBytes(promptCache);
+            Files.write(CACHE_FILE.toPath(), bytes);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private String sha256(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : hash) {
+                hex.append(String.format("%02x", b));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return String.valueOf(input.hashCode());
+        }
     }
 
     private Map<String, Object> parseLocally(String raw) {
@@ -253,17 +325,17 @@ public class LlmClientService {
                 start = LocalTime.of(14, 0);
                 end = endH != null ? safeTime(endH, endM) : start.plusHours(durHours != null ? durHours : 4);
             } else if (eveningHint) {
-                start = LocalTime.of(18, 30);
-                end = endH != null ? safeTime(endH, endM) : start.plusHours(durHours != null ? durHours : 3);
+                start = LocalTime.of(18, 0);
+                end = endH != null ? safeTime(Math.min(21, endH), endH >= 21 ? 0 : endM) : LocalTime.of(21, 0);
             } else {
                 LocalTime now = LocalTime.now();
-                int nextH = Math.max(8, Math.min(20, now.getHour() + (now.getMinute() > 30 ? 1 : 0)));
+                int nextH = Math.max(8, Math.min(19, now.getHour() + (now.getMinute() > 30 ? 1 : 0)));
                 if (date.isAfter(today)) {
                     start = LocalTime.of(14, 0);
                     end = LocalTime.of(18, 0);
                 } else {
                     start = LocalTime.of(nextH, 0);
-                    end = endH != null && endH > nextH ? safeTime(endH, endM) : LocalTime.of(Math.min(22, nextH + (durHours != null ? durHours : 3)), 0);
+                    end = endH != null && endH > nextH ? safeTime(Math.min(21, endH), endH >= 21 ? 0 : endM) : LocalTime.of(Math.min(21, nextH + (durHours != null ? durHours : 3)), 0);
                 }
             }
         }
@@ -415,7 +487,7 @@ public class LlmClientService {
         return String.format(
                 "一、空间周转与负荷态势\n统计周期（近 30 日）内全馆共完成座位调度 %s 人次，履约签退率 %s%%，综合违约率控制在 %s%%；其中经个性化推荐、自然语言排程与候补递补完成的调度单占比达 %s%%，表明主动调度机制已替代传统盲目找座。\n\n"
                 + "二、冷热失衡与错峰调度空间\n楼层间负载分化显著：%s 累计承载 %d 人次（共 %.1f 学时），为最低负荷区域 %s（%d 人次）的 %.1f 倍，全馆峰值集中于 13:30–18:00。建议持续开启选座工作台前端的错峰分流提示，将仅需电源而非强制静音的学生向 401 与 101 室引导，预计可削减三楼午后峰值压力约 18%%–25%%。\n\n"
-                + "三、信用治理与违约干预建议\n系统累计识别出 %d 名异常占座倾向学生（高风险 %d 名），核心诱因为预约后 15 分钟未签到爽约及午间暂离超限。建议维持低信用（<75 分）提前 1 天及单次 2 小时限权阈值，并优先清理待审申诉单以保障信用积分闭环公正。",
+                + "三、信用治理与违约干预建议\n系统累计识别出 %d 名异常占座倾向学生（高风险 %d 名），核心诱因为预约后 10 分钟未到场扫码爽约及午间暂离超限。建议维持低信用（<75 分）提前 1 天及单次 2 小时限权阈值，并结合现场桌面遗留物清台巡检机制形成闭环治理。",
                 overview.get("totalReservations"),
                 overview.get("completionRate"),
                 overview.get("violationRate"),

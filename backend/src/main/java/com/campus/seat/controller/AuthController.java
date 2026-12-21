@@ -58,6 +58,26 @@ public class AuthController {
         public void setPhone(String phone) { this.phone = phone; }
     }
 
+    public static class ResetPasswordReq {
+        @NotBlank(message = "学号不能为空")
+        private String studentNo;
+        @NotBlank(message = "姓名不能为空")
+        private String realName;
+        private String phone;
+        @NotBlank(message = "新密码不能为空")
+        @Size(min = 6, max = 32, message = "新密码长度需在6-32位之间")
+        private String newPassword;
+
+        public String getStudentNo() { return studentNo; }
+        public void setStudentNo(String studentNo) { this.studentNo = studentNo; }
+        public String getRealName() { return realName; }
+        public void setRealName(String realName) { this.realName = realName; }
+        public String getPhone() { return phone; }
+        public void setPhone(String phone) { this.phone = phone; }
+        public String getNewPassword() { return newPassword; }
+        public void setNewPassword(String newPassword) { this.newPassword = newPassword; }
+    }
+
     @PostMapping("/login")
     public Result<Map<String, Object>> login(@Valid @RequestBody LoginReq req) {
         return Result.ok("登录成功", authService.login(req.getStudentNo(), req.getPassword()));
@@ -68,6 +88,12 @@ public class AuthController {
         return Result.ok("注册成功", authService.register(
                 req.getStudentNo(), req.getPassword(), req.getRealName(),
                 req.getCollege(), req.getMajorClass(), req.getPhone()));
+    }
+
+    @PostMapping("/reset-password")
+    public Result<Void> resetPassword(@Valid @RequestBody ResetPasswordReq req) {
+        authService.resetPassword(req.getStudentNo(), req.getRealName(), req.getPhone(), req.getNewPassword());
+        return Result.ok("密码已重置，请使用新密码登录", null);
     }
 
     @RequireRole

@@ -15,5 +15,9 @@ public interface WaitlistMapper {
     List<Waitlist> findWaitingCandidates(@Param("roomId") Long roomId, @Param("reserveDate") LocalDate reserveDate);
     List<Waitlist> findExpiredOffers(@Param("now") LocalDateTime now);
     int insert(Waitlist waitlist);
-    int updateStatus(Waitlist waitlist);
+    Waitlist lockById(@Param("id") Long id);
+    Long lockUser(@Param("id") Long id);
+    int change(@Param("w") Waitlist w, @Param("expected") String expected, @Param("next") String next);
+    int expireWaiting(@Param("now") LocalDateTime now, @Param("grace") int grace);
+    int overlapForUser(@Param("w") Waitlist w);
 }
