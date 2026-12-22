@@ -13,6 +13,7 @@ function loadCachedUser() {
 }
 
 export const authState = reactive({
+  token: getToken(),
   user: loadCachedUser(),
   toasts: [],
   confirmDialog: {
@@ -26,7 +27,7 @@ export const authState = reactive({
 })
 
 export function isLoggedIn() {
-  return Boolean(getToken() && authState.user)
+  return Boolean(authState.token && authState.user)
 }
 
 export function isAdmin() {
@@ -39,12 +40,13 @@ export function isSuperAdmin() {
 
 export function saveAuth(token, user) {
   setToken(token)
+  authState.token = token || ''
   authState.user = user
   localStorage.setItem(USER_KEY, JSON.stringify(user))
 }
 
 export async function refreshProfile() {
-  if (!getToken()) return null
+  if (!authState.token && !getToken()) return null
   try {
     const res = await api.me()
     authState.user = res.data
@@ -57,6 +59,7 @@ export async function refreshProfile() {
 
 export function logout() {
   setToken('')
+  authState.token = ''
   authState.user = null
   localStorage.removeItem(USER_KEY)
 }

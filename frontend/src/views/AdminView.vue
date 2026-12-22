@@ -1,720 +1,767 @@
 <template>
-  <main class="page-container">
-    <div class="tabs">
-      <button class="tab-btn" :class="{ active: tab === 'analytics' }" @click="tab = 'analytics'">空间调度数据与治理周报</button>
-      <button class="tab-btn" :class="{ active: tab === 'risk' }" @click="tab = 'risk'">
-        异常占座监测与申诉审核 ({{ pendingAppealsCount }})
-      </button>
-      <button class="tab-btn" :class="{ active: tab === 'space' }" @click="tab = 'space'">自习室与桌位状态维护</button>
-      <button class="tab-btn" :class="{ active: tab === 'system' }" @click="tab = 'system'">运行规则、大模型接入与审计</button>
+  <main class="cmd-shell page-container">
+    <div class="cmd-topbar no-print">
+      <div class="cmd-tabs">
+        <button class="cmd-tab" :class="{ active: tab === 'analytics' }" @click="tab = 'analytics'">今日概览</button>
+        <button class="cmd-tab" :class="{ active: tab === 'usage' }" @click="tab = 'usage'">资源诊断</button>
+        <button class="cmd-tab" :class="{ active: tab === 'live' }" @click="tab = 'live'">
+          座位巡检 <span v-if="pendingIncidentsCount > 0" class="cmd-badge">{{ pendingIncidentsCount }}</span>
+        </button>
+        <button class="cmd-tab" :class="{ active: tab === 'risk' }" @click="tab = 'risk'">
+          信用与申诉 <span v-if="pendingAppealsCount" class="cmd-badge">{{ pendingAppealsCount }}</span>
+        </button>
+        <button class="cmd-tab" :class="{active:tab==='feedback'}" @click="tab='feedback'">
+          报修与反馈 <span v-if="pendingFeedbacksCount" class="cmd-badge">{{ pendingFeedbacksCount }}</span>
+        </button>
+        <button class="cmd-tab" :class="{ active: tab === 'system' }" @click="tab = 'system'">场馆管理</button>
+      </div>
+      <div class="cmd-tools">
+        <router-link to="/screen" class="btn btn-primary btn-sm"><Monitor :size="13" /> 全馆实况</router-link>
+        <button class="cmd-btn" :disabled="busy" @click="refreshCurrentTab"><RefreshCw :size="13" /> 刷新</button>
+        <button v-if="tab === 'live'" class="cmd-btn warn" @click="runManualSweep">检查超时预约</button>
+      </div>
     </div>
 
-    <!-- Tab 1: 运营统计与结构化治理周报 -->
-    <template v-if="tab === 'analytics'">
-      <section class="kpi-row" v-if="analytics?.overview">
-        <div class="card kpi-card">
-          <div class="kpi-label">近 30 日调度总人次</div>
-          <div class="kpi-val">{{ analytics.overview.totalReservations }}</div>
-          <div class="kpi-sub">累计供给 {{ analytics.overview.totalStudyHours }} 学时 · 今日在座 {{ analytics.overview.todayInUse }}</div>
-        </div>
-        <div class="card kpi-card">
-          <div class="kpi-label">履约完成率</div>
-          <div class="kpi-val" style="color: var(--brand);">{{ analytics.overview.completionRate }}%</div>
-          <div class="kpi-sub">按时签到并签退 {{ analytics.overview.completedReservations }} 人次</div>
-        </div>
-        <div class="card kpi-card">
-          <div class="kpi-label">主动调度渠道占比</div>
-          <div class="kpi-val">{{ analytics.overview.smartSourceRate }}%</div>
-          <div class="kpi-sub">经推荐、自然语言排程与候补递补成交</div>
-        </div>
-        <div class="card kpi-card">
-          <div class="kpi-label">综合违约率与预警</div>
-          <div class="kpi-val" style="color: var(--danger);">{{ analytics.overview.violationRate }}%</div>
-          <div class="kpi-sub">当前识别异常占座倾向 {{ analytics.overview.anomalyCount }} 人</div>
-        </div>
-      </section>
+    <div v-if="failure" role="alert" class="load-error">{{ failure }} <button class="cmd-btn" @click="refreshCurrentTab">重新加载</button></div>
+    <RoomUsage v-if="tab === 'usage'" ref="usagePanel" @inspect="inspectRoom" @locate="locateFacility" />
+    <AdminOverview v-if="tab === 'analytics'" :snapshot="snapshot" :failed="!!failure" :analytics="analytics" :report="weeklyReportData" :range="rangeDays"
+      :counts="{ ready: countsReady, incidents: pendingIncidentsCount, appeals: pendingAppealsCount, feedback: pendingFeedbacksCount }"
+      @open="openTask" @inspect="inspectRoom" @period="changeRange" @csv="exportRoomsCsv" @markdown="exportWeeklyMarkdown" />
 
-      <section class="chart-two-col">
-        <div class="card">
-          <div class="card-header">
-            <h3 class="card-title"><BarChart3 :size="16" /> 近 14 日预约量与违约趋势</h3>
-          </div>
-          <div class="card-body">
-            <div ref="trendChartEl" class="admin-chart"></div>
-          </div>
-        </div>
-        <div class="card">
-          <div class="card-header">
-            <h3 class="card-title"><Building2 :size="16" /> 各楼层自习室吞吐与累计学时</h3>
-          </div>
-          <div class="card-body">
-            <div ref="roomChartEl" class="admin-chart"></div>
-          </div>
-        </div>
-      </section>
-
-      <section class="report-grid" style="margin-top: 18px;">
-        <div class="card">
-          <div class="card-header">
-            <h3 class="card-title">近 30 日高频使用座位 Top 8</h3>
-            <button class="btn btn-sm" @click="exportRoomsCsv">
-              <Download :size="14" /> 导出各室统计 CSV
-            </button>
-          </div>
-          <div class="card-body">
-            <div class="table-wrap" v-if="analytics?.hotSeats?.length">
-              <table class="data-table">
-                <thead>
-                  <tr><th>自习室</th><th>座位号</th><th>桌面设施</th><th>调度次数</th></tr>
-                </thead>
-                <tbody>
-                  <tr v-for="s in analytics.hotSeats" :key="s.seatId">
-                    <td>{{ s.roomName }}</td>
-                    <td><strong>{{ s.seatNo }}</strong></td>
-                    <td style="color: var(--text-secondary);">{{ formatSeatEquip(s) }}</td>
-                    <td><strong>{{ s.reserveCount }}</strong></td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h3 class="card-title"><FileText :size="16" /> 空间调度与信用治理周报</h3>
-            <div style="display: flex; gap: 8px;">
-              <button v-if="weeklyReportData" class="btn btn-sm" @click="exportWeeklyMarkdown">
-                <Download :size="14" /> 导出周报 (.md)
-              </button>
-              <button class="btn btn-primary btn-sm" :disabled="generatingReport" @click="genWeeklyReport">
-                {{ generatingReport ? '正在汇总生成...' : '刷新生成周报' }}
-              </button>
-            </div>
-          </div>
-          <div class="card-body">
-            <div v-if="weeklyReportData" class="report-container">
-              <div class="helper-text" style="margin-bottom: 10px;">
-                统计生成时间：{{ weeklyReportData.generatedAt }}
-              </div>
-              <div class="table-wrap" style="margin-bottom: 14px;">
-                <table class="data-table">
-                  <thead>
-                    <tr><th>核心治理指标</th><th>当前数值</th><th>运营诊断参考</th></tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="m in weeklyReportData.structuredMetrics" :key="m.label">
-                      <td><strong>{{ m.label }}</strong></td>
-                      <td style="color: var(--brand); font-weight: 600;">{{ m.value }}</td>
-                      <td style="color: var(--text-secondary); font-size: 13px;">{{ m.note }}</td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <div class="report-box">
-                <pre class="report-pre">{{ weeklyReportData.report }}</pre>
-              </div>
-            </div>
-            <div v-else class="loading-inline">正在自动汇总近 30 日治理周报...</div>
-          </div>
-        </div>
-      </section>
-    </template>
-
-    <!-- Tab 2: 异常占座监测与申诉审核 -->
-    <template v-if="tab === 'risk'">
-      <div class="risk-stack">
-        <section class="card">
-          <div class="card-header">
-            <h3 class="card-title"><AlertTriangle :size="16" /> 异常占座与高频违约监测名单</h3>
-            <button class="btn btn-sm" @click="loadRiskData">重新扫描</button>
-          </div>
-          <div class="card-body">
-            <div v-if="anomalies.length" class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>学生姓名 / 学号</th>
-                    <th>所属学院</th>
-                    <th>当前信用分</th>
-                    <th>风险评级</th>
-                    <th>识别依据</th>
-                    <th>治理干预</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="a in anomalies" :key="a.userId">
-                    <td><strong>{{ a.realName }}</strong><div class="helper-text">{{ a.studentNo }}</div></td>
-                    <td>{{ a.college }}</td>
-                    <td><strong :style="{ color: a.creditScore < 75 ? 'var(--danger)' : 'var(--text-primary)' }">{{ a.creditScore }}</strong></td>
-                    <td>
-                      <span class="status-tag" :class="a.riskLevel === 'HIGH' ? 'st-danger' : 'st-warn'">
-                        {{ a.riskLevel === 'HIGH' ? '高风险' : (a.riskLevel === 'MEDIUM' ? '中风险' : '关注') }}（{{ a.riskScore }}）
-                      </span>
-                    </td>
-                    <td>
-                      <ul class="ev-list">
-                        <li v-for="(ev, i) in a.evidences" :key="i">{{ ev }}</li>
-                      </ul>
-                    </td>
-                    <td>
-                      <button class="btn btn-sm" @click="quickAdjustCredit(a, -5)">扣减 5 分警示</button>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div v-else class="empty-state">近 30 日未检测到异常占座账号。</div>
-          </div>
-        </section>
-
-        <section class="card">
-          <div class="card-header">
-            <h3 class="card-title">学生违约申诉审核</h3>
-          </div>
-          <div class="card-body">
-            <div v-if="appeals.length" class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>申请人</th>
-                    <th>关联预约</th>
-                    <th>申诉说明</th>
-                    <th>状态</th>
-                    <th>审核处理</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="ap in appeals" :key="ap.id">
-                    <td><strong>{{ ap.userName }}</strong><div class="helper-text">{{ ap.studentNo }}</div></td>
-                    <td>{{ ap.roomName }} {{ ap.seatNo }}<div class="helper-text">{{ ap.reservationNo }}</div></td>
-                    <td style="max-width: 320px;">{{ ap.reason }}</td>
-                    <td>
-                      <span class="status-tag" :class="ap.status === 'APPROVED' ? 'st-green' : (ap.status === 'REJECTED' ? 'st-danger' : 'st-warn')">
-                        {{ ap.status === 'PENDING' ? '待审核' : (ap.status === 'APPROVED' ? '已通过' : '已驳回') }}
-                      </span>
-                    </td>
-                    <td>
-                      <div v-if="ap.status === 'PENDING'" style="display: flex; gap: 6px;">
-                        <button class="btn btn-primary btn-sm" @click="reviewAppeal(ap, true)">通过并返分</button>
-                        <button class="btn btn-danger btn-sm" @click="reviewAppeal(ap, false)">驳回</button>
-                      </div>
-                      <span v-else class="helper-text">{{ ap.reviewComment || '已归档' }}</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-            <div v-else class="empty-state">暂无违约申诉记录</div>
-          </div>
-        </section>
-      </div>
-    </template>
-
-    <!-- Tab 3: 自习室与座位维护 -->
-    <template v-if="tab === 'space'">
-      <section class="card">
-        <div class="card-header">
-          <h3 class="card-title"><Wrench :size="16" /> 自习室桌位检修封禁与超时巡检</h3>
-          <div style="display: flex; gap: 8px; align-items: center;">
-            <select v-model="manageRoomId" class="select" style="width: 220px;" @change="loadManageSeats">
+    <!-- Tab 2: 实时在座监控（按秒跳动计时/倒计时 + 筛选排序 + 10 分钟交接预警） + 桌面清台工单 -->
+    <template v-if="tab === 'live'">
+      <section class="cmd-card" style="margin-bottom: 14px;">
+        <div class="cmd-card-head">
+          <span>当前在座与预约</span>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+            <input v-model.trim="liveKeyword" class="cmd-sel" aria-label="搜索学号姓名或座位" autocomplete="off" placeholder="搜索学号 / 姓名 / 座位…" style="width: 175px;" />
+            <select v-model="liveRoomFilter" class="cmd-sel" aria-label="筛选房间" @change="loadLiveReservations">
+              <option value="">全部房间</option>
               <option v-for="r in rooms" :key="r.id" :value="r.id">{{ r.roomName }}</option>
             </select>
-            <button class="btn btn-warn btn-sm" @click="runManualSweep">立即触发超时释放巡检</button>
+            <select v-model="liveStatusFilter" class="cmd-sel" aria-label="筛选会话状态" @change="loadLiveReservations">
+              <option value="">所有状态</option>
+              <option value="IN_USE">使用中</option>
+              <option value="TEMP_LEAVE">暂离中</option>
+              <option value="PENDING_CHECKIN">待扫码</option>
+            </select>
           </div>
         </div>
-        <div class="card-body">
-          <div v-if="manageSeats.length" class="manage-seat-grid">
-            <div v-for="s in manageSeats" :key="s.id" class="ms-card" :class="{ maint: s.deviceStatus === 'MAINTENANCE' }">
-              <div class="ms-top">
-                <strong>{{ s.seatNo }}</strong>
-                <span class="status-tag" :class="s.deviceStatus === 'AVAILABLE' ? 'st-green' : 'st-danger'">
-                  {{ s.deviceStatus === 'AVAILABLE' ? '正常开放' : '检修封座' }}
-                </span>
-              </div>
-              <div class="helper-text">{{ s.zoneLabel }} · 乐观锁 v{{ s.version }}</div>
-              <button
-                class="btn btn-sm"
-                style="margin-top: 10px; width: 100%;"
-                :class="s.deviceStatus === 'AVAILABLE' ? 'btn-danger' : 'btn-primary'"
-                @click="toggleSeatMaint(s)"
-              >
-                {{ s.deviceStatus === 'AVAILABLE' ? '设为检修封座' : '恢复正常开放' }}
-              </button>
-            </div>
-          </div>
+        <div class="table-wrap">
+          <table class="cmd-table">
+            <thead>
+              <tr>
+                <th class="th-sort" role="button" tabindex="0" @click="toggleLiveSort('seat')" @keydown.enter.prevent="toggleLiveSort('seat')" @keydown.space.prevent="toggleLiveSort('seat')">房间/座位 {{ sortIcon('seat') }}</th>
+                <th>学生</th>
+                <th class="th-sort" role="button" tabindex="0" @click="toggleLiveSort('start')" @keydown.enter.prevent="toggleLiveSort('start')" @keydown.space.prevent="toggleLiveSort('start')">时段 {{ sortIcon('start') }}</th>
+                <th class="th-sort" role="button" tabindex="0" @click="toggleLiveSort('status')" @keydown.enter.prevent="toggleLiveSort('status')" @keydown.space.prevent="toggleLiveSort('status')">状态 {{ sortIcon('status') }}</th>
+                <th class="th-sort" role="button" tabindex="0" @click="toggleLiveSort('rem')" @keydown.enter.prevent="toggleLiveSort('rem')" @keydown.space.prevent="toggleLiveSort('rem')">已学/倒计时 {{ sortIcon('rem') }}</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="r in sortedFilteredLiveList" :key="r.id" :class="{ 'live-alert-row': isLiveRowAlert(r) }">
+                <td><strong>{{ r.roomCode }}-{{ r.seatNo }}</strong></td>
+                <td>{{ r.userName }} <small>{{ r.studentNo }}</small></td>
+                <td>{{ fmtTime(r.startTime) }}–{{ fmtTime(r.endTime) }}</td>
+                <td><span class="cmd-pill" :class="r.status.toLowerCase()">{{ liveStatusLabel(r.status) }}</span></td>
+                <td class="mono-sec" :class="{ 'alert-sec': isLiveRowAlert(r) }">{{ liveCountdownText(r) }}</td>
+                <td>
+                  <button class="cmd-btn" @click="forceRelease(r, false)">释放</button>
+                  <button class="cmd-btn danger" @click="forceRelease(r, true)">清台扣12分</button>
+                </td>
+              </tr>
+              <tr v-if="!sortedFilteredLiveList.length">
+                <td colspan="6" class="cmd-empty">暂无符合条件的预约</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="incidents" tabindex="-1" class="cmd-card">
+        <div class="cmd-card-head"><span>清台工单</span></div>
+        <div class="table-wrap">
+          <table class="cmd-table">
+            <thead><tr><th>工单</th><th>座位/上报人</th><th>现场与改派</th><th>上一位使用者</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-if="!incidents.length"><td colspan="6" class="cmd-empty">暂无清台工单</td></tr>
+              <tr v-for="inc in incidents" :key="inc.id">
+                <td><code>{{ inc.incidentNo }}</code></td>
+                <td>{{ inc.roomCode }}-{{ inc.seatNo }} · {{ inc.reporterName }}</td>
+                <td>{{ inc.description }} <span v-if="inc.reassignedSeatNo" class="ok">(已改派 {{ inc.reassignedSeatNo }})</span></td>
+                <td>{{ inc.suspectUserName || '无' }}</td>
+                <td>{{ { PENDING: '待处理', RESOLVED: '已处理', DISMISSED: '已核销', CONFIRMED: '已确认', REJECTED: '已驳回' }[inc.status] || inc.status }}</td>
+                <td>
+                  <template v-if="inc.status === 'PENDING'">
+                    <button v-if="inc.suspectUserId" class="cmd-btn danger" @click="handleIncident(inc, true, true)">清台扣12分</button>
+                    <button class="cmd-btn" @click="handleIncident(inc, true, false)">仅清台</button>
+                    <button class="cmd-btn" @click="handleIncident(inc, false, false)">核销</button>
+                  </template>
+                  <span v-else>{{ inc.handleNote }}</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </section>
     </template>
 
-    <!-- Tab 4: 规则配置、大模型接入与审计日志 -->
+    <!-- Tab 3: 异常·申诉·信用 -->
+    <template v-if="tab === 'risk'">
+      <section id="appeals" tabindex="-1" class="cmd-card" style="margin-bottom: 14px;">
+        <div class="cmd-card-head"><span>违约申诉审核</span></div>
+        <div class="table-wrap">
+          <table class="cmd-table">
+            <thead><tr><th>申请人</th><th>预约</th><th>理由</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-if="!appeals.length"><td colspan="5" class="cmd-empty">暂无申诉记录</td></tr>
+              <tr v-for="ap in appeals" :key="ap.id">
+                <td>{{ ap.userName }}</td><td>{{ ap.reservationNo }}</td><td>{{ ap.reason }}</td><td>{{ { PENDING: '待审核', APPROVED: '已通过', REJECTED: '已驳回' }[ap.status] || ap.status }}</td>
+                <td v-if="ap.status === 'PENDING'">
+                  <button class="cmd-btn" @click="reviewAppeal(ap, true)">通过返分</button>
+                  <button class="cmd-btn danger" @click="reviewAppeal(ap, false)">驳回</button>
+                </td>
+                <td v-else>{{ ap.reviewComment }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </template>
+    <section v-if="tab==='feedback'" id="feedback" tabindex="-1" class="cmd-card">
+      <div class="cmd-card-head"><span>报修与反馈 · {{ pendingFeedbacksCount }} 件待跟进</span>
+        <div class="fb-filters"><button v-for="f in feedbackFilters" :key="f.value" type="button" class="cmd-btn" :aria-pressed="feedbackFilter===f.value" @click="feedbackFilter=f.value">{{ f.label }} {{ f.count }}</button></div>
+      </div>
+      <article v-for="fb in shownFeedback" :key="fb.id" class="fb-work">
+        <div class="fb-place">
+          <span class="cmd-pill" :class="fbPillClass(fb.status)">{{ fbStatusLabel(fb.status) }}</span> {{ feedbackCatLabel(fb.category) }}
+          <strong>{{ fb.roomName || '全馆' }} {{ fb.seatNo || '' }}</strong>
+          <span v-if="fb.seatId">{{ fb.deviceStatus==='MAINTENANCE' ? (fb.repairHeld ? '报修封座' : '手动停用') : fb.committed ? '已有预约或候补保留' : '未封座' }}</span>
+        </div>
+        <div class="fb-detail"><strong>{{ fb.title }}</strong><p>{{ fb.content }}</p>
+          <small>{{ fb.userName }} · {{ fb.createdAt }} · {{ fb.feedbackNo }}</small>
+          <p v-if="fb.adminReply" class="fb-last">{{ fb.handledAt }} · {{ fb.adminReply }}</p>
+        </div>
+        <div class="fb-actions">
+          <button v-if="fb.status!=='RESOLVED'" class="cmd-btn" @click="openReplyModal(fb)">{{ fb.status==='PENDING' ? '受理工单' : '更新进度' }}</button>
+          <button v-if="fb.seatId" class="cmd-btn" @click="locateFacility(fb.roomId,fb.seatId)">定位座位</button>
+        </div>
+      </article>
+      <div v-if="!shownFeedback.length" class="cmd-empty">此分类暂无工单</div>
+    </section>
+    <template v-if="tab === 'risk'">
+      <section class="cmd-card">
+        <div class="cmd-card-head"><span>学生信用分管理</span></div>
+        <div class="table-wrap">
+          <table class="cmd-table">
+            <thead><tr><th>姓名/学号</th><th>信用分</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-for="u in students" :key="u.id">
+                <td>{{ u.realName }} ({{ u.studentNo }})</td><td><strong>{{ u.creditScore }}</strong></td>
+                <td>
+                  <button class="cmd-btn" @click="quickAdjustCredit(u.id, u.realName, 5)">+5</button>
+                  <button class="cmd-btn danger" @click="quickAdjustCredit(u.id, u.realName, -5)">-5</button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </template>
+
+    <!-- Tab 4: 座位设施在线编辑 + 整间自习室二维码贴纸 A4 打印排版 + 规则 -->
     <template v-if="tab === 'system'">
-      <div class="chart-two-col">
-        <section class="card">
-          <div class="card-header">
-            <h3 class="card-title">调度与信用规则阈值 {{ isSuper ? '（总管可在线热修改）' : '（只读）' }}</h3>
+      <section class="cmd-card no-print" style="margin-bottom: 14px;">
+        <div class="cmd-card-head">
+          <span>座位设施与桌贴</span>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <select v-model="manageRoomId" class="cmd-sel" aria-label="管理房间" @change="targetSeat=null; loadManageSeats()">
+              <option v-for="r in rooms" :key="r.id" :value="r.id">{{ r.roomName }}</option>
+            </select>
+            <button class="cmd-btn" :disabled="!stickersReady" @click="printStickerSheet"><Printer :size="13" /> 打印整室桌贴</button>
           </div>
-          <div class="card-body">
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr><th>规则名称</th><th>阈值</th><th>操作</th></tr>
-                </thead>
-                <tbody>
-                  <tr v-for="rc in rules" :key="rc.configKey">
-                    <td>
-                      <strong>{{ rc.configLabel }}</strong>
-                      <div class="helper-text">{{ rc.description }}</div>
-                    </td>
-                    <td style="width: 96px;">
-                      <input v-model="rc.configValue" class="input" :disabled="!isSuper" style="padding: 5px 8px;" />
-                    </td>
-                    <td>
-                      <button v-if="isSuper" class="btn btn-primary btn-sm" @click="saveRule(rc)">保存</button>
-                      <span v-else class="helper-text">仅总管</span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
+        </div>
+        <div style="padding:0 15px"><PhoneLink /><p v-if="phone.origin" class="helper-text">桌贴使用当前局域网地址。更换网络后请重新打印，扫码时需保持手机连接开启。</p></div>
+        <div class="facility-grid">
+          <div v-for="s in manageSeats" :key="s.id" class="fac-card" :class="{ located: targetSeat === s.id }" tabindex="-1">
+            <div class="fac-top">
+              <strong>{{ s.seatNo }}</strong>
+              <button class="cmd-btn" :class="{ danger: s.deviceStatus === 'AVAILABLE' }" @click="toggleSeatMaint(s)">
+                {{ s.deviceStatus === 'AVAILABLE' ? '封座' : '开放' }}
+              </button>
             </div>
+            <span v-if="s.repairStatus" class="fb-facility">{{ s.repairStatus==='PENDING' ? '报修待核查' : '报修处理中' }}</span>
+            <div class="fac-switches">
+              <label><input type="checkbox" :checked="s.hasWindow" @change="toggleFacility(s, 'hasWindow', $event.target.checked)" /> 靠窗</label>
+              <label><input type="checkbox" :checked="s.hasPower" @change="toggleFacility(s, 'hasPower', $event.target.checked)" /> 电源</label>
+              <label><input type="checkbox" :checked="s.hasLamp" @change="toggleFacility(s, 'hasLamp', $event.target.checked)" /> 台灯</label>
+            </div>
+            <div class="fac-qr">{{ s.qrToken }}</div>
           </div>
-        </section>
+        </div>
+      </section>
 
-        <div style="display: flex; flex-direction: column; gap: 18px;">
-          <!-- 总管理员专属：运行时大模型 API 接入面板（DeepSeek / OpenAI 兼容） -->
-          <section class="card" v-if="isSuper">
-            <div class="card-header">
-              <h3 class="card-title">大模型接口配置（DeepSeek / OpenAI 兼容）</h3>
-              <span class="status-tag" :class="llmForm.configured ? 'st-green' : 'st-gray'">
-                {{ llmForm.configured ? '云端密钥已配置' : '未配置密钥（自动静默降级）' }}
-              </span>
-            </div>
-            <div class="card-body">
-              <form @submit.prevent="saveLlm">
-                <div class="two-col-mini">
-                  <div class="form-group">
-                    <label class="form-label">Base URL</label>
-                    <input v-model.trim="llmForm.baseUrl" class="input" placeholder="https://api.deepseek.com/v1" />
-                  </div>
-                  <div class="form-group">
-                    <label class="form-label">模型名称</label>
-                    <input v-model.trim="llmForm.model" class="input" placeholder="deepseek-chat" />
-                  </div>
-                </div>
-                <div class="form-group">
-                  <label class="form-label">API Key（仅驻留服务端内存，留空则恢复离线槽位解析）</label>
-                  <input v-model.trim="llmForm.apiKey" type="password" class="input" :placeholder="llmForm.maskedKey || 'sk-...'" />
-                </div>
-                <div style="display: flex; justify-content: flex-end;">
-                  <button type="submit" class="btn btn-primary btn-sm">应用接入参数</button>
-                </div>
-              </form>
-            </div>
-          </section>
+      <section class="cmd-card no-print">
+        <div class="cmd-card-head"><span>预约与信用规则</span></div>
+        <div class="table-wrap">
+          <table class="cmd-table">
+            <thead><tr><th>规则</th><th>阈值</th><th>操作</th></tr></thead>
+            <tbody>
+              <tr v-for="rc in rules" :key="rc.configKey">
+                <td>{{ rc.configLabel }}</td>
+                <td><input v-model="rc.configValue" class="cmd-sel" :disabled="!isSuper" style="width: 90px;" /></td>
+                <td><button v-if="isSuper" class="cmd-btn" @click="saveRule(rc)">保存</button><span v-else>只读</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
 
-          <section class="card">
-            <div class="card-header">
-              <h3 class="card-title">发布馆内通知与关键操作审计</h3>
+      <!-- 一键打印排版页（屏幕隐藏，打印时展开 A4 网格） -->
+      <section v-if="stickersReady" class="print-sheet">
+        <h2>{{ currentManageRoomName }} · 书桌二维码贴纸排版</h2>
+        <div class="sticker-grid">
+          <div v-for="s in manageSeats" :key="'p-' + s.id" class="sticker-cell">
+            <img v-if="stickerUrls[s.qrToken]" :src="stickerUrls[s.qrToken]" alt="QR" />
+            <div class="sc-no">{{ currentManageRoomCode }} · {{ s.seatNo }}</div>
+            <div class="sc-tok">{{ s.qrToken }}</div>
+          </div>
+        </div>
+      </section>
+    </template>
+    <!-- 管理员回复反馈弹窗 -->
+    <div v-if="replyModal.open" class="modal-mask" role="dialog" aria-modal="true" aria-label="回复学生反馈" @click.self="replyModal.open = false">
+      <div class="modal-box">
+        <div class="modal-header">
+          <span>回复反馈 · {{ replyModal.item?.feedbackNo }}</span>
+          <button class="btn btn-sm" @click="replyModal.open = false">关闭</button>
+        </div>
+        <div class="modal-body">
+          <div style="margin-bottom: 10px; font-size: 13px; color: var(--text-secondary);">
+            <strong>{{ replyModal.item?.title }}</strong>：{{ replyModal.item?.content }}
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="fb-status-sel">处理状态</label>
+            <select id="fb-status-sel" v-model="replyModal.status" class="select" @change="replyModal.changeSeat=false">
+              <option value="PROCESSING">处理中（已受理跟进）</option>
+              <option value="RESOLVED">已办结</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <div v-if="replyModal.item?.seatId" class="fb-decision">
+              <strong>{{ replyModal.item.roomName }} · {{ replyModal.item.seatNo }}</strong>
+              <p>{{ decision.hint }}</p>
+              <label v-if="decision.action"><input type="checkbox" v-model="replyModal.changeSeat" /> {{ decision.label }}</label>
             </div>
-            <div class="card-body">
-              <form @submit.prevent="submitNotice">
-                <div class="form-group">
-                  <label class="form-label">公告标题</label>
-                  <input v-model.trim="noticeForm.title" class="input" required />
-                </div>
-                <div class="form-group">
-                  <label class="form-label">公告内容</label>
-                  <textarea v-model.trim="noticeForm.content" class="textarea" rows="2" required></textarea>
-                </div>
-                <div style="display: flex; justify-content: space-between; align-items: center;">
-                  <label class="chk-label"><input type="checkbox" v-model="noticeForm.pinned" /> 置顶公告</label>
-                  <button type="submit" class="btn btn-primary btn-sm">发布公告</button>
-                </div>
-              </form>
-
-              <h4 style="margin: 18px 0 10px; font-size: 14px;">近期关键操作审计流水</h4>
-              <div class="log-list">
-                <div v-for="lg in logs" :key="lg.id" class="log-row">
-                  <strong style="color: var(--text-secondary);">{{ lg.action }}</strong>
-                  <span>{{ lg.operatorName }}：{{ lg.detail }}</span>
-                  <span class="helper-text">{{ lg.createdAt }}</span>
-                </div>
-              </div>
-            </div>
-          </section>
+            <label class="form-label" for="fb-reply-txt">答复内容（将实时推送站内消息给学生）</label>
+            <textarea id="fb-reply-txt" maxlength="500" v-model.trim="replyModal.replyText" class="textarea" rows="3" placeholder="请输入处理结果或预计完成时间…"></textarea>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn" @click="replyModal.open = false">取消</button>
+          <button class="btn btn-primary" :disabled="replyModal.busy" @click="submitFeedbackReply">
+            {{ replyModal.busy ? '发送中…' : replyModal.changeSeat && decision.action ? decision.label+'并通知' : '仅保存进度并通知' }}
+          </button>
         </div>
       </div>
-    </template>
+    </div>
   </main>
 </template>
 
 <script setup>
+import PhoneLink from '../components/PhoneLink.vue'
+import { phone, seatLink, refreshPhone } from '../stores/phone'
+
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import * as echarts from 'echarts'
-import { BarChart3, Building2, FileText, AlertTriangle, Wrench, Download } from 'lucide-vue-next'
+import RoomUsage from '../components/RoomUsage.vue'
+import AdminOverview from '../components/AdminOverview.vue'
+import QRCode from 'qrcode'
+import { RefreshCw, Printer, Monitor } from 'lucide-vue-next'
 import { api } from '../api/http'
-import { isSuperAdmin, showToast } from '../stores/auth'
+import { askConfirm, isSuperAdmin, showToast } from '../stores/auth'
+import { liveDate, realtimeState } from '../stores/realtime'
 
 const tab = ref('analytics')
+const usagePanel = ref(null)
+const targetSeat = ref(null)
+function locateFacility(roomId,seatId) {
+  targetSeat.value=seatId
+  manageRoomId.value=roomId
+  manageSeats.value=[]
+  tab.value='system'
+}
+const rangeDays = ref(30)
 const isSuper = computed(() => isSuperAdmin())
 
 const analytics = ref(null)
-const anomalies = ref([])
+const snapshot = computed(() => realtimeState.snapshot || { hourlyCompare: [], roomWaterLevels: [] })
+const syncedNowMs = computed(() => realtimeState.nowMs + realtimeState.serverOffsetMs)
+const countsReady = ref(false)
+const busy = ref(false)
+const failure = ref('')
+let updateTimer, pollTimer, periodRequest = 0, liveRequest = 0
+
 const appeals = ref([])
+const feedbacks = ref([])
+const replyModal=reactive({open:false,item:null,status:'PROCESSING',replyText:'',busy:false,changeSeat:false})
+const feedbackFilter=ref('')
+const feedbackFilters=computed(()=>['','PENDING','PROCESSING','RESOLVED'].map(value=>({value,label:value ? fbStatusLabel(value) : '全部',count:feedbacks.value.filter(f=>!value || f.status===value).length})))
+const shownFeedback=computed(()=>feedbacks.value.filter(f=>!feedbackFilter.value || f.status===feedbackFilter.value))
+const decision=computed(()=>{
+  const f=replyModal.item
+  if(!f?.seatId) return {}
+  if(replyModal.status==='PROCESSING') {
+    if(f.deviceStatus!=='AVAILABLE') return {hint:'此座已停用，本次仅更新处理进度。'}
+    if(f.committed) return {hint:'已有有效预约或候补保留，可先受理核查，暂不能封座。'}
+    return {action:'HOLD',label:'同时封座检修',hint:'当前未封座。勾选后将暂停此座的新预约。'}
+  }
+  if(f.deviceStatus==='AVAILABLE') return {hint:'此座未封座，办结后保持原状态。'}
+  if(!f.repairHeld) return {hint:'此座由场馆单独停用，办结后仍保持关闭。'}
+  if(f.otherRepairs) return {hint:'同座另有 '+f.otherRepairs+' 件报修待处理，暂不开放。'}
+  return {action:'REOPEN',label:'同时恢复开放',hint:'确认设备修复后，可勾选恢复预约。未勾选将继续封座。'}
+})
+const incidents = ref([])
+const liveList = ref([])
+const liveKeyword = ref('')
+const liveRoomFilter = ref('')
+const liveStatusFilter = ref('')
+const liveSortKey = ref('start')
+const liveSortAsc = ref(true)
+const students = ref([])
 const rooms = ref([])
 const manageRoomId = ref(null)
 const manageSeats = ref([])
+const stickerUrls = ref({})
 const rules = ref([])
-const logs = ref([])
-
-const generatingReport = ref(false)
 const weeklyReportData = ref(null)
-const noticeForm = reactive({ title: '', content: '', pinned: false })
-const llmForm = reactive({ baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', apiKey: '', maskedKey: '', configured: false })
-
-const trendChartEl = ref(null)
-const roomChartEl = ref(null)
-let trendChart = null
-let roomChart = null
 
 const pendingAppealsCount = computed(() => appeals.value.filter((a) => a.status === 'PENDING').length)
+const pendingFeedbacksCount = computed(() => feedbacks.value.filter((f) => f.status !== 'RESOLVED').length)
+const pendingIncidentsCount = computed(() => incidents.value.filter((i) => i.status === 'PENDING').length)
+const currentManageRoom = computed(() => rooms.value.find((r) => r.id === manageRoomId.value))
+const currentManageRoomName = computed(() => currentManageRoom.value?.roomName || '自习室')
+const currentManageRoomCode = computed(() => currentManageRoom.value?.roomCode || '')
 
-function formatSeatEquip(s) {
-  const arr = []
-  if (s.hasWindow) arr.push('靠窗')
-  if (s.hasPower) arr.push('电源')
-  if (s.hasLamp) arr.push('台灯')
-  return arr.length ? arr.join(' · ') : '标准桌面'
+function fmtTime(t) { return t ? String(t).slice(0, 5) : '' }
+function liveStatusLabel(s) { return { IN_USE: '在座', TEMP_LEAVE: '暂离', PENDING_CHECKIN: '待签' }[s] || s }
+
+function liveRemainingSec(r) {
+  if (r.status === 'IN_USE') {
+    const endDt = new Date(`${r.reserveDate}T${fmtTime(r.endTime)}:00`).getTime()
+    return Math.floor((endDt - syncedNowMs.value) / 1000)
+  }
+  if (r.status === 'TEMP_LEAVE' && r.leaveDeadline) {
+    return Math.floor((new Date(String(r.leaveDeadline).replace(' ', 'T')).getTime() - syncedNowMs.value) / 1000)
+  }
+  if (r.checkinDeadline) {
+    return Math.floor((new Date(String(r.checkinDeadline).replace(' ', 'T')).getTime() - syncedNowMs.value) / 1000)
+  }
+  return 999999
 }
 
-function downloadBlob(content, filename, mimeType) {
-  const blob = new Blob([content], { type: mimeType })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
+function pendingCheckinOpenMs(r) {
+  if (!r || !r.reserveDate || !r.startTime) return NaN
+  const adv = Number(window.__CAMPUS_PULSE__?.checkinAdvanceMinutes ?? 10)
+  const startMs = new Date(`${r.reserveDate}T${fmtTime(r.startTime)}:00`).getTime()
+  return isNaN(startMs) ? NaN : startMs - adv * 60000
 }
 
-function exportWeeklyMarkdown() {
-  if (!weeklyReportData.value?.markdownExport) return
-  downloadBlob(weeklyReportData.value.markdownExport, '自习空间调度与信用治理周报.md', 'text/markdown;charset=utf-8')
-  showToast('周报 Markdown 文件已导出')
+function fmtMonthDayTime(ms) {
+  const d = new Date(ms)
+  return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
-function exportRoomsCsv() {
-  const rs = analytics.value?.roomStats || []
-  const lines = ['自习室编号,自习室名称,容量,近30日预约人次,履约完成次数,违约次数,累计学时']
-  rs.forEach((r) => {
-    lines.push(`${r.roomCode},${r.roomName},${r.capacity},${r.totalCount},${r.completedCount},${r.violationCount},${r.totalHours}`)
+function isLiveRowAlert(r) {
+  if (r.status === 'PENDING_CHECKIN') {
+    const openMs = pendingCheckinOpenMs(r)
+    if (!isNaN(openMs) && syncedNowMs.value < openMs) return false
+  }
+  return liveRemainingSec(r) <= 600
+}
+
+function toggleLiveSort(key) {
+  if (liveSortKey.value === key) {
+    liveSortAsc.value = !liveSortAsc.value
+  } else {
+    liveSortKey.value = key
+    liveSortAsc.value = true
+  }
+}
+
+function sortIcon(key) {
+  if (liveSortKey.value !== key) return '↕'
+  return liveSortAsc.value ? '↑' : '↓'
+}
+
+const sortedFilteredLiveList = computed(() => {
+  const kw = liveKeyword.value.toLowerCase()
+  const filtered = liveList.value.filter((r) => {
+    if (!kw) return true
+    return `${r.roomCode}-${r.seatNo} ${r.userName} ${r.studentNo}`.toLowerCase().includes(kw)
   })
-  downloadBlob('\uFEFF' + lines.join('\n'), '自习室近30日调度统计.csv', 'text/csv;charset=utf-8')
-  showToast('统计报表 CSV 已导出')
-}
+  const dir = liveSortAsc.value ? 1 : -1
+  return [...filtered].sort((a, b) => {
+    if (liveSortKey.value === 'seat') return `${a.roomCode}-${a.seatNo}`.localeCompare(`${b.roomCode}-${b.seatNo}`) * dir
+    if (liveSortKey.value === 'status') return String(a.status).localeCompare(String(b.status)) * dir
+    if (liveSortKey.value === 'rem') return (liveRemainingSec(a) - liveRemainingSec(b)) * dir
+    return `${a.reserveDate} ${a.startTime}`.localeCompare(`${b.reserveDate} ${b.startTime}`) * dir
+  })
+})
 
-async function loadAnalytics() {
-  const res = await api.analytics(30)
-  analytics.value = res.data
-  anomalies.value = res.data.anomalies || []
-  await nextTick()
-  renderCharts()
-}
-
-function renderCharts() {
-  if (!analytics.value) return
-  if (trendChartEl.value) {
-    if (!trendChart) trendChart = echarts.init(trendChartEl.value)
-    const tr = analytics.value.dailyTrend || []
-    trendChart.setOption({
-      tooltip: { trigger: 'axis' },
-      legend: { bottom: 2, textStyle: { fontSize: 12.5 } },
-      grid: { left: 38, right: 16, top: 18, bottom: 54 },
-      xAxis: { type: 'category', data: tr.map((d) => d.dayLabel) },
-      yAxis: { type: 'value', splitLine: { lineStyle: { color: '#eef1ee' } } },
-      series: [
-        { name: '总调度单', type: 'line', smooth: true, data: tr.map((d) => Number(d.totalCount)), lineStyle: { color: '#1d5946', width: 2.3 }, itemStyle: { color: '#1d5946' } },
-        { name: '违约次数', type: 'bar', barMaxWidth: 14, data: tr.map((d) => Number(d.violationCount)), itemStyle: { color: '#cf746e' } }
-      ]
-    })
+function liveCountdownText(r) {
+  const fmtSpan = (sec) => {
+    const s = Math.max(0, Math.floor(sec))
+    return `${String(Math.floor(s / 3600)).padStart(2, '0')}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`
   }
-  if (roomChartEl.value) {
-    if (!roomChart) roomChart = echarts.init(roomChartEl.value)
-    const rs = analytics.value.roomStats || []
-    roomChart.setOption({
-      tooltip: { trigger: 'axis' },
-      legend: { bottom: 2, textStyle: { fontSize: 12.5 } },
-      grid: { left: 42, right: 16, top: 18, bottom: 54 },
-      xAxis: { type: 'category', data: rs.map((r) => r.roomCode + ' 室') },
-      yAxis: { type: 'value', splitLine: { lineStyle: { color: '#eef1ee' } } },
-      series: [
-        { name: '调度人次', type: 'bar', barMaxWidth: 26, data: rs.map((r) => Number(r.totalCount)), itemStyle: { color: '#1d5946' } },
-        { name: '累计学时(h)', type: 'bar', barMaxWidth: 26, data: rs.map((r) => Number(r.totalHours)), itemStyle: { color: '#7ea89a' } }
-      ]
-    })
+  const rem = liveRemainingSec(r)
+  if (r.status === 'IN_USE') {
+    const base = r.checkinTime ? String(r.checkinTime).replace(' ', 'T') : `${r.reserveDate}T${fmtTime(r.startTime)}:00`
+    const elapsed = (syncedNowMs.value - new Date(base).getTime()) / 1000
+    if (rem <= 0) return `已学 ${fmtSpan(elapsed)} / 交接超时`
+    if (rem <= 600) return `已学 ${fmtSpan(elapsed)} / 交接预警 ${fmtSpan(rem)}`
+    return `已学 ${fmtSpan(elapsed)} / 余 ${fmtSpan(rem)}`
+  }
+  if (r.status === 'TEMP_LEAVE') {
+    return rem <= 0 ? '暂离超时待释放' : `返座倒计时 ${fmtSpan(rem)}`
+  }
+  if (r.status === 'PENDING_CHECKIN') {
+    const openMs = pendingCheckinOpenMs(r)
+    if (!isNaN(openMs) && syncedNowMs.value < openMs) {
+      return `未开放 · ${fmtMonthDayTime(openMs)} 启签`
+    }
+  }
+  if (r.checkinDeadline) {
+    return rem <= 0 ? '签到已超截止' : `签到倒计时 ${fmtSpan(rem)}`
+  }
+  return '-'
+}
+
+async function loadSnapshot() {
+  const { data } = await api.streamSnapshot()
+  if (data?.snapshot && data.snapshot.serverEpochMs >= (snapshot.value.serverEpochMs || 0)) {
+    realtimeState.snapshot = data.snapshot
+    if (Array.isArray(data.recentFeed)) realtimeState.liveFeed = data.recentFeed
   }
 }
 
-async function genWeeklyReport() {
-  generatingReport.value = true
+async function loadStats(includeReport = true) {
+  const days = rangeDays.value
+  const request = ++periodRequest
+  const stats = api.analytics(days).then(res => {
+    if (request === periodRequest) analytics.value = res.data
+  })
+  const report = includeReport ? api.weeklyReport(days).then(res => {
+    if (request === periodRequest) weeklyReportData.value = res.data
+  }).catch(() => { if (request === periodRequest) { weeklyReportData.value = null; failure.value = '分析报告暂时无法生成，统计数据仍可查看' } }) : null
+  await Promise.all([stats, report])
+}
+async function changeRange(d) {
+  if (d === rangeDays.value && analytics.value) return
+  rangeDays.value = d
+  failure.value = ''
+  weeklyReportData.value = null
+  analytics.value = null
+  try { await loadStats() } catch { failure.value = '统计数据暂时无法加载' }
+}
+async function loadIncidents() { const res = await api.allIncidents(''); incidents.value = res.data || [] }
+async function loadLiveReservations() {
+  const request = ++liveRequest
   try {
-    const res = await api.weeklyReport(30)
-    weeklyReportData.value = res.data
-  } catch (e) {
-    showToast(e.message, 'error')
-  } finally {
-    generatingReport.value = false
-  }
+    const res = await api.liveReservations({ roomId: liveRoomFilter.value || '', status: liveStatusFilter.value || '' })
+    if (request === liveRequest) liveList.value = res.data || []
+  } catch { if (request === liveRequest) failure.value = '巡检记录暂时无法加载' }
 }
-
 async function loadRiskData() {
-  const [a1, a2] = await Promise.all([api.anomalies(30), api.allAppeals()])
-  anomalies.value = a1.data || []
+  const [a2, uRes, fbRes] = await Promise.all([api.allAppeals(), api.listUsers({ role: 'STUDENT' }), api.adminFeedbacks()])
   appeals.value = a2.data || []
+  students.value = uRes.data || []
+  feedbacks.value = fbRes.data || []
 }
 
-async function quickAdjustCredit(a, delta) {
+function feedbackCatLabel(c) { return { FACILITY: '设施报修', ENVIRONMENT: '静音环境', SUGGESTION: '功能建议' }[c] || c }
+function fbStatusLabel(s) { return { PENDING: '待受理', PROCESSING: '处理中', RESOLVED: '已办结' }[s] || s }
+function fbPillClass(s) { return s === 'RESOLVED' ? 'in_use' : (s === 'PROCESSING' ? 'temp_leave' : 'pending_checkin') }
+
+function openReplyModal(fb) {
+  replyModal.item = fb
+  replyModal.status='PROCESSING'
+  replyModal.changeSeat=false
+  replyModal.replyText=''
+  replyModal.open = true
+}
+
+async function submitFeedbackReply() {
+  if (!replyModal.item || replyModal.busy) return
+  const seatAction=replyModal.changeSeat && decision.value.action || 'NONE'
+  if(seatAction!=='NONE' && !replyModal.replyText) return showToast('请填写现场核查情况或维修结果','warn')
+  replyModal.busy = true
   try {
-    await api.adjustUserCredit(a.userId, { delta, description: '异常占座巡检扣分警示' })
-    showToast(`已更新 ${a.realName} 信用分`)
-    await loadRiskData()
+    await api.replyFeedback(replyModal.item.id, { status:replyModal.status,adminReply:replyModal.replyText,seatAction,expectedStatus:replyModal.item.status })
+    showToast('回复已保存并推送给学生')
+    replyModal.open = false
+    await Promise.all([loadRiskData(),loadSnapshot()])
   } catch (e) {
     showToast(e.message, 'error')
+    await loadRiskData().catch(()=>{})
+    const current=feedbacks.value.find(f=>f.id===replyModal.item.id)
+    if(!current || current.status==='RESOLVED') replyModal.open=false
+    else { replyModal.item=current; replyModal.changeSeat=false }
+  } finally {
+    replyModal.busy = false
   }
 }
 
-async function reviewAppeal(ap, approve) {
-  try {
-    await api.reviewAppeal(ap.id, {
-      approve,
-      comment: approve ? '核实客观情况属实，予以通过并返还信用分' : '经核查违约记录属实，维持原判'
-    })
-    showToast(approve ? '申诉已通过并返还信用分' : '申诉已驳回')
-    await loadRiskData()
-  } catch (e) {
-    showToast(e.message, 'error')
-  }
-}
-
+let seatRequest = 0
 async function loadManageSeats() {
-  if (!manageRoomId.value) return
-  const res = await api.getSeatMap(manageRoomId.value)
-  manageSeats.value = res.data.seats || []
+  const room = manageRoomId.value
+  const key = ++seatRequest
+  if (!room) { manageSeats.value=[]; return }
+  if (String(manageSeats.value[0]?.roomId)!==String(room)) manageSeats.value=[]
+  const res = await api.getSeatMap(room)
+  if (key===seatRequest && room===manageRoomId.value) manageSeats.value = res.data.seats || []
+}
+const stickersReady=computed(()=>Boolean(phone.origin && manageSeats.value.length && manageSeats.value.every(s=>stickerUrls.value[s.qrToken])))
+watch([manageSeats,()=>phone.origin],async ([seats,origin],_,cleanup)=>{
+  stickerUrls.value={}
+  if(!origin || !seats.length)return
+  let stale=false
+  cleanup(()=>{stale=true})
+  const map={}
+  try {
+    for (const s of seats) {
+      if(stale)return
+      map[s.qrToken]=await QRCode.toDataURL(seatLink(origin,s.qrToken),{width:280,margin:4,errorCorrectionLevel:'M'})
+    }
+    if(!stale)stickerUrls.value=map
+  }catch{if(!stale)showToast('桌贴生成失败，请重新选择自习室','error')}
+})
+async function printStickerSheet() {
+  const previous=phone.origin
+  await refreshPhone()
+  await nextTick()
+  if(!stickersReady.value || previous!==phone.origin)return showToast('连接有变化，请核对新地址后重试','error')
+  window.print()
+}
+
+async function toggleFacility(s, key, val) {
+  try {
+    await api.updateSeatFacilities(s.id, { [key]: val })
+    s[key] = val
+    showToast(`已更新 ${s.seatNo} 设施`)
+  } catch (e) { showToast(e.message, 'error') }
 }
 
 async function toggleSeatMaint(s) {
   const next = s.deviceStatus === 'AVAILABLE' ? 'MAINTENANCE' : 'AVAILABLE'
+  if(!await askConfirm({title:next==='AVAILABLE'?'恢复开放':'封座检修',message:'请确认调整 '+s.seatNo+' 座的预约状态。',danger:next==='MAINTENANCE'})) return
+  try { await api.updateSeatStatus(s.id,next) } catch(e) { showToast(e.message,'error'); await loadManageSeats(); return }
+  showToast(`已更新 ${s.seatNo} 状态`)
+  await loadManageSeats()
+}
+
+async function handleIncident(inc, confirmViolation, deductCredit) {
+  if (!await askConfirm({ title: '确认清台操作', message: `处理工单 ${inc.incidentNo}？`, danger: deductCredit })) return
+  await api.resolveIncident(inc.id, { confirmViolation, deductCredit })
+  showToast('清台工单已处理')
+  await Promise.all([loadIncidents(), loadSnapshot(), loadRiskData()])
+}
+
+async function forceRelease(r, deductPenalty) {
+  if (!await askConfirm({ title: '确认强制释放', message: `释放 ${r.seatNo} 座？`, danger: true })) return
+  await api.forceReleaseReservation(r.id, { deductPenalty })
+  showToast('已释放座位')
+  await Promise.all([loadLiveReservations(), loadSnapshot()])
+}
+
+async function reviewAppeal(ap, approve) { await api.reviewAppeal(ap.id, { approve, comment: approve ? '审核通过返分' : '核查维持原判' }); showToast('申诉已审核'); await loadRiskData() }
+async function quickAdjustCredit(id, name, delta) { await api.adjustUserCredit(id, { delta, description: '馆员调整' }); showToast(`已调整 ${name}`); await loadRiskData() }
+async function saveRule(rc) { await api.updateRule(rc.configKey, rc.configValue); showToast('规则已保存') }
+async function runManualSweep() { const res = await api.manualSweep(); showToast(res.msg); await refreshCurrentTab() }
+
+function exportRoomsCsv() {
+  const rs = analytics.value?.roomStats || []
+  const lines = ['房间,容量,预约单数,预约总时长（小时）', ...rs.map((r) => `${r.roomCode},${r.capacity},${r.totalCount},${r.totalHours}`)]
+  const blob = new Blob(['\uFEFF' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `近${rangeDays.value}天空间调度统计.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+function exportWeeklyMarkdown() {
+  if (!weeklyReportData.value?.markdownExport) return
+  const blob = new Blob([weeklyReportData.value.markdownExport], { type: 'text/markdown;charset=utf-8' })
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `近${rangeDays.value}天分析报告.md`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000)
+}
+
+async function loadTasks() {
+  await Promise.all([loadIncidents(), loadRiskData()])
+  countsReady.value = true
+}
+async function loadRooms() {
+  const res = await api.listRooms({ includeClosed: true })
+  rooms.value = res.data || []
+  if (!manageRoomId.value && rooms.value.length) manageRoomId.value = rooms.value[0].id
+}
+async function loadSystem() {
+  if (!rooms.value.length) await loadRooms()
+  const r = await api.listRules()
+  rules.value = r.data || []
+  await loadManageSeats()
+}
+async function refreshCurrentTab() {
+  if (busy.value) return
+  busy.value = true
+  failure.value = ''
   try {
-    await api.updateSeatStatus(s.id, next)
-    showToast(next === 'MAINTENANCE' ? `已设为检修封座：${s.seatNo}` : `已恢复开放：${s.seatNo}`)
-    await loadManageSeats()
-  } catch (e) {
-    showToast(e.message, 'error')
-  }
+    if (tab.value === 'usage') {
+      await usagePanel.value?.load()
+      return
+    }
+    const jobs = [loadSnapshot(), loadTasks(), loadStats()]
+    if (!rooms.value.length) jobs.push(loadRooms())
+    if (tab.value === 'live') jobs.push(loadLiveReservations())
+    if (tab.value === 'system') jobs.push(loadSystem())
+    await Promise.all(jobs)
+  } catch { failure.value = '部分数据加载失败，请重试' }
+  finally { busy.value = false }
 }
-
-async function runManualSweep() {
+function inspectRoom(id) {
+  liveRoomFilter.value = id
+  liveKeyword.value = ''
+  liveStatusFilter.value = ''
+  liveList.value = []
+  tab.value = 'live'
+  window.scrollTo(0, 0)
+}
+async function openTask(id) {
+  if (id === 'incidents') inspectRoom('')
+  else if(id==='feedback') {feedbackFilter.value='';tab.value='feedback'}
+  else tab.value = 'risk'
+  await nextTick()
+  const el = document.getElementById(id)
+  el?.focus({ preventScroll: true })
+  el?.scrollIntoView({ block: 'start' })
+}
+async function syncActivity() {
+  if (document.hidden) return
   try {
-    const res = await api.manualSweep()
-    showToast(res.msg)
-    await loadAnalytics()
-  } catch (e) {
-    showToast(e.message, 'error')
-  }
+    const jobs = [loadTasks()]
+    if (!realtimeState.sseConnected) jobs.push(loadSnapshot())
+    if (tab.value === 'live') jobs.push(loadLiveReservations())
+    if (tab.value === 'analytics' && !busy.value) jobs.push(loadStats(!weeklyReportData.value))
+    await Promise.all(jobs)
+  } catch { failure.value = '最新数据暂时无法同步' }
 }
-
-async function loadSystemTab() {
-  const tasks = [api.listRules(), api.listLogs(25)]
-  if (isSuper.value) tasks.push(api.getLlmConfig())
-  const [r1, r2, r3] = await Promise.all(tasks)
-  rules.value = r1.data || []
-  logs.value = r2.data || []
-  if (r3 && r3.data) {
-    llmForm.baseUrl = r3.data.baseUrl || llmForm.baseUrl
-    llmForm.model = r3.data.model || llmForm.model
-    llmForm.maskedKey = r3.data.maskedKey || ''
-    llmForm.configured = Boolean(r3.data.configured)
-  }
-}
-
-async function saveLlm() {
+function onActivity() { clearTimeout(updateTimer); updateTimer = setTimeout(syncActivity, 350) }
+watch(tab, async val => {
   try {
-    const res = await api.updateLlmConfig({
-      baseUrl: llmForm.baseUrl,
-      model: llmForm.model,
-      apiKey: llmForm.apiKey,
-      enabled: true
-    })
-    llmForm.apiKey = ''
-    llmForm.maskedKey = res.data.maskedKey || ''
-    llmForm.configured = Boolean(res.data.configured)
-    showToast('大模型接口参数已即时生效')
-  } catch (e) {
-    showToast(e.message, 'error')
-  }
-}
-
-async function saveRule(rc) {
-  try {
-    await api.updateRule(rc.configKey, rc.configValue)
-    showToast(`规则「${rc.configLabel}」已更新为 ${rc.configValue}`)
-    await loadSystemTab()
-  } catch (e) {
-    showToast(e.message, 'error')
-  }
-}
-
-async function submitNotice() {
-  try {
-    await api.publishNotice({ title: noticeForm.title, content: noticeForm.content, pinned: noticeForm.pinned ? 1 : 0 })
-    showToast('公告已发布')
-    noticeForm.title = ''
-    noticeForm.content = ''
-    noticeForm.pinned = false
-    await loadSystemTab()
-  } catch (e) {
-    showToast(e.message, 'error')
-  }
-}
-
-watch(tab, async (val) => {
-  if (val === 'analytics') {
-    await nextTick()
-    if (trendChart) trendChart.resize()
-    if (roomChart) roomChart.resize()
-    renderCharts()
-  } else if (val === 'risk') {
-    await loadRiskData()
-  } else if (val === 'space') {
-    await loadManageSeats()
-  } else if (val === 'system') {
-    await loadSystemTab()
-  }
+    if (val === 'live') await Promise.all([loadLiveReservations(), loadIncidents()])
+    if (val === 'risk' || val==='feedback') await loadRiskData()
+    if (val !== 'system') targetSeat.value=null
+    if (val === 'system') {
+      await loadSystem()
+      if (targetSeat.value != null && tab.value === 'system') {
+        await nextTick()
+        const card = document.querySelector('.fac-card.located')
+        if (card) {
+          card.focus({preventScroll:true})
+          card.scrollIntoView({block:'center'})
+        } else showToast('座位状态已变化，请刷新诊断数据')
+      }
+    }
+    if (val === 'analytics') await refreshCurrentTab()
+  } catch { failure.value = '页面加载失败，请重试' }
 })
-
-onMounted(async () => {
-  const [rRes] = await Promise.all([api.listRooms({ includeClosed: true }), loadAnalytics(), loadRiskData(), genWeeklyReport()])
-  rooms.value = rRes.data || []
-  if (rooms.value.length) {
-    manageRoomId.value = rooms.value[0].id
-  }
+watch(liveDate, refreshCurrentTab)
+onMounted(() => {
+  refreshCurrentTab()
+  window.addEventListener('campus-sse-event', onActivity)
+  document.addEventListener('visibilitychange', onActivity)
+  pollTimer = setInterval(() => { if (!document.hidden && !busy.value) {
+    if (realtimeState.sseConnected) loadSnapshot().catch(() => { failure.value = '实时数据更新失败' })
+    if (realtimeState.sseConnected) loadTasks().catch(() => { failure.value = '待办更新失败' })
+    else onActivity()
+  } }, 60000)
 })
-
 onBeforeUnmount(() => {
-  if (trendChart) trendChart.dispose()
-  if (roomChart) roomChart.dispose()
+  clearTimeout(updateTimer); clearInterval(pollTimer)
+  window.removeEventListener('campus-sse-event', onActivity)
+  document.removeEventListener('visibilitychange', onActivity)
 })
 </script>
 
 <style scoped>
-.kpi-row {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 16px;
-  margin-bottom: 18px;
+.fb-filters,.fb-actions { display:flex; gap:6px; flex-wrap:wrap; }
+.fb-filters [aria-pressed=true],.fb-actions button:first-child { background:var(--brand-soft); color:var(--brand); border-color:var(--brand); }
+.fb-work { display:grid; grid-template-columns:minmax(170px,1fr) minmax(0,3fr) auto; gap:20px; align-items:center; border-bottom:1px solid var(--border); padding:18px; font-size:13px; line-height:1.65; }
+.fb-work:last-child { border:0; }
+.fb-place,.fb-detail small { color:var(--text-secondary); font-size:12px; }
+.fb-place strong,.fb-detail strong { display:block; color:var(--text-primary); font-size:14px; }
+.fb-place strong { margin-top:6px; }
+.fb-detail,.fb-decision { overflow-wrap:anywhere; }
+.fb-detail p,.fb-decision p { margin:4px 0; }
+.fb-last { color:var(--brand); }
+.fb-decision { margin:0 0 14px; background:var(--bg-hover); padding:12px; border-radius:6px; font-size:13px; line-height:1.6; }
+.fb-decision label,.fb-facility { color:var(--warn); font-weight:650; }
+@media(max-width:850px){.fb-work {grid-template-columns:minmax(0,1fr);gap:10px;padding:14px}.fb-actions button{flex:1;justify-content:center}.fb-filters .cmd-btn{font-size:12px;padding:6px}}
+.cmd-shell { min-width: 0; color: var(--text-primary); }
+.cmd-topbar, .cmd-tabs, .cmd-tools, .cmd-card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.cmd-topbar { justify-content: space-between; border-bottom: 1px solid var(--border-strong); padding-bottom: 12px; margin-bottom: 15px; }
+.cmd-tab { background: transparent; border: none; border-radius: 5px; padding: 8px 14px; color: var(--text-secondary); cursor: pointer; font-size: 14px; }
+.cmd-tab.active, .cmd-tab:hover { background: var(--brand-soft); color: var(--brand); }
+.cmd-tab.active { font-weight: 650; }
+.cmd-badge { color: var(--danger); font-weight: 700; font-size: 12px; margin-left: 4px; }
+.cmd-btn, .cmd-sel { display: inline-flex; gap: 5px; align-items: center; padding: 6px 10px; color: var(--text-primary); background: var(--bg-card); border: 1px solid var(--border-strong); border-radius: 5px; font-size: 13px; }
+.cmd-btn { cursor: pointer; white-space: nowrap; }
+.cmd-btn:hover { color: var(--brand); border-color: var(--brand); }
+.cmd-btn:disabled { opacity: .6; cursor: wait; }
+.cmd-btn.danger { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+.cmd-btn.danger:hover { border-color: var(--danger); }
+.cmd-btn.warn, .cmd-pill.temp_leave, .load-error { background: var(--warn-soft); color: var(--warn); }
+.load-error { padding: 10px; margin-bottom: 12px; }
+.th-sort { cursor: pointer; user-select: none; }
+.th-sort:hover, .ok { color: var(--brand); }
+.live-alert-row { background: var(--warn-soft); }
+.alert-sec { color: var(--danger) !important; font-weight: 650; }
+.cmd-empty { padding: 24px; color: var(--text-secondary); }
+.cmd-card { border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-card); overflow: hidden; scroll-margin-top: 70px; }
+.cmd-card:focus { outline: 2px solid var(--brand); outline-offset: 2px; }
+.cmd-card-head { padding: 14px 18px; border-bottom: 1px solid var(--border); justify-content: space-between; font-size: 15px; font-weight: 650; }
+.cmd-card-head > div { flex-wrap: wrap; }
+.table-wrap { overflow-x: auto; }
+.cmd-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.cmd-table th, .cmd-table td { padding: 11px 15px; text-align: left; border-bottom: 1px solid var(--border); }
+.cmd-table th { background: var(--bg-hover); color: var(--text-secondary); white-space: nowrap; }
+.cmd-table .cmd-empty { text-align: center; }
+.cmd-table tr:last-child td { border-bottom: 0; }
+.cmd-table td:last-child { white-space: nowrap; }
+.cmd-table td button + button { margin-left: 5px; }
+.cmd-pill { padding: 2px 5px; border-radius: 3px; font-weight: 600; white-space: nowrap; }
+.cmd-pill.in_use { background: var(--brand-soft); color: var(--brand); }
+.cmd-pill.pending_checkin { background: var(--mine-soft); color: var(--mine); }
+.mono-sec { font-variant-numeric: tabular-nums; color: var(--mine); }
+.facility-grid { padding: 15px; display: grid; grid-template-columns: repeat(auto-fit, minmax(215px, 1fr)); gap: 12px; }
+.fac-card { background: var(--bg-hover); border: 1px solid var(--border); border-radius: 6px; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+.fac-card.located { outline:2px solid var(--brand); background:var(--brand-soft); }
+.fac-card.located strong::after { content:' · 已定位'; color:var(--brand); font-size:12px; }
+.fac-top { display: flex; justify-content: space-between; align-items: center; }
+.fac-switches { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; color: var(--text-secondary); }
+.fac-qr { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; }
+@media(max-width: 760px) {
+  .cmd-tabs { display: grid; width:100%; grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .cmd-tab { padding: 7px 6px; }
+  .cmd-tools { width: 100%; }
+  .cmd-table { min-width: 680px; }
+  .cmd-card-head { padding: 12px; }
+  .cmd-card { scroll-margin-top: 115px; }
 }
-.kpi-card {
-  padding: 16px 18px;
-}
-.kpi-label {
-  font-size: 13.5px;
-  color: var(--text-muted);
-}
-.kpi-val {
-  font-size: 28px;
-  font-weight: 700;
-  margin: 6px 0 4px;
-}
-.kpi-sub {
-  font-size: 13px;
-  color: var(--text-secondary);
-}
-.chart-two-col {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 18px;
-}
-.report-grid {
-  display: grid;
-  grid-template-columns: 0.9fr 1.25fr;
-  gap: 18px;
-}
-.admin-chart {
-  width: 100%;
-  height: 255px;
-}
-.report-box {
-  background: #fafbf9;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 14px 16px;
-}
-.report-pre {
-  margin: 0;
-  white-space: pre-wrap;
-  font-family: inherit;
-  font-size: 14px;
-  line-height: 1.72;
-  color: var(--text-primary);
-}
-.risk-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-.ev-list {
-  margin: 0;
-  padding-left: 16px;
-  font-size: 13.5px;
-  color: var(--text-secondary);
-}
-.manage-seat-grid {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 12px;
-}
-.ms-card {
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  padding: 12px;
-  background: #fafbf9;
-}
-.ms-card.maint {
-  background: var(--danger-soft);
-  border-color: #e4b6b6;
-}
-.ms-top {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 5px;
-}
-.two-col-mini {
-  display: grid;
-  grid-template-columns: 1.3fr 1fr;
-  gap: 10px;
-}
-.log-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 260px;
-  overflow-y: auto;
-}
-.log-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  padding-bottom: 8px;
-  border-bottom: 1px solid var(--border);
-}
-@media (max-width: 1080px) {
-  .kpi-row { grid-template-columns: repeat(2, 1fr); }
-  .chart-two-col, .report-grid { grid-template-columns: 1fr; }
-  .manage-seat-grid { grid-template-columns: repeat(2, 1fr); }
+.print-sheet { display: none; }
+@media print {
+  .no-print, .topbar { display: none !important; }
+  .cmd-shell { background: #fff !important; color: #000 !important; padding: 0 !important; }
+  .print-sheet { display: block !important; }
+  .sticker-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+  .sticker-cell { border: 1px dashed #333; padding: 8px; text-align: center; page-break-inside: avoid; }
+  .sticker-cell img { width: 100px; height: 100px; }
+  .sc-no { font-weight: 700; font-size: 13px; }
+  .sc-tok { font-size: 10px; color: #555; }
 }
 </style>

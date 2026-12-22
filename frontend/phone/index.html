@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="referrer" content="no-referrer"><title>扫码入座 · 校园自习空间</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5ef;color:#23392f;font:16px/1.6 system-ui,'Microsoft YaHei',sans-serif}main{width:min(100%,464px);margin:auto;padding:clamp(24px,9vh,80px) 18px}header{display:flex;align-items:center;gap:10px;margin:0 4px 18px;font-weight:650}svg{width:26px;color:#22664c}article{background:#fff;padding:24px;border:1px solid #d8e3db;border-radius:16px;box-shadow:0 12px 35px #18392708}h1{font-size:23px;line-height:1.4;margin:0 0 12px}p{margin:6px 0 14px;color:#4c6658;font-size:14px;overflow-wrap:anywhere}small{display:block;margin:18px 4px;color:#5e7366;line-height:1.7}label{display:block;margin:15px 0 3px;font-size:14px;font-weight:600}button,input{font:inherit;width:100%;border-radius:8px;padding:11px 14px}input{border:1px solid #bdcfc3;background:#fbfcfa}button{margin-top:16px;border:0;background:#216046;color:white;font-weight:650;cursor:pointer}button:disabled{opacity:.55}.plain{background:#f0f5ef;color:#265c45}.notice{padding:14px;border-radius:8px;background:#eaf4ed;color:#1c5941;white-space:pre-line;overflow-wrap:anywhere}.error{background:#fff1e6;color:#924721}#message:empty,[hidden]{display:none}#seat{font-size:19px;font-weight:650;color:#193f31}#clock{font-size:13px;font-variant-numeric:tabular-nums}button:focus-visible,input:focus-visible{outline:3px solid #79b79d}
+article.connected{border-top:5px solid #397598}.connected .notice{background:#eaf4fb;color:#204e70}.connected h1{color:#204e70}
+body.complete main{padding-top:clamp(14px,5vh,45px)}.complete article{padding:0 0 16px;overflow:hidden;text-align:center;border-color:#bdd6c8}.complete #result-head{background:#185640;color:white;padding:25px 12px 22px}.complete h1{font-size:30px;letter-spacing:.04em;margin:9px 0 0;outline:none}.complete #message{background:none;color:inherit;padding:0;margin-top:5px;font-size:15px}.complete #details{padding:20px 18px 12px}.complete #seat{font-size:17px;margin:0}.complete #period{margin:0 0 12px;font-size:14px}.complete #logout{width:calc(100% - 36px);margin:0 auto}.complete #hint{text-align:center}.complete #seat-number{font-size:clamp(38px,12vw,55px);font-weight:800;line-height:1.15;margin:4px 0 10px;letter-spacing:.03em;color:#174734;overflow-wrap:anywhere}.complete #end{border-top:1px dashed #c6dbcf;padding:12px 0 0;display:flex;align-items:center;justify-content:space-between;font-size:15px;color:#425e50}.complete #ends{font-size:24px;font-variant-numeric:tabular-nums;color:#174734}#mark{display:block;width:72px;height:72px;margin:auto;color:#185640}#mark[hidden],#end[hidden]{display:none!important}
+@media(prefers-reduced-motion:no-preference){#mark{animation:arrive .32s ease-out both}#mark path{stroke-dasharray:60;animation:draw .38s .14s ease-out both}@keyframes arrive{from{opacity:0;transform:translateY(8px) scale(.85)}}@keyframes draw{from{stroke-dashoffset:60}to{stroke-dashoffset:0}}}
+</style></head>
+<body><main><header><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 4q5-1 9 2 4-3 9-2v15q-5-1-9 2-4-3-9-2zM12 6v15"/></svg>校园自习空间</header><article>
+<div id="result-head"><svg id="mark" hidden viewBox="0 0 72 72" aria-hidden="true"><circle cx="36" cy="36" r="35" fill="#e3f6e7"/><path d="M20 36l11 11 22-24" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg><h1 id="title" tabindex="-1">正在连接自习室…</h1><p id="clock"></p><div id="message" role="status" class="notice"></div></div>
+<form id="login" hidden><label for="student">学号</label><input id="student" name="studentNo" autocomplete="username" inputmode="numeric" required><label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" required><button>登录并核对座位</button></form>
+<section id="details" hidden><p id="seat"></p><div id="seat-number" hidden></div><p id="period"></p><div id="end" hidden><span>本次预约结束</span><strong id="ends"></strong></div><button id="confirm" hidden>确认签到</button></section>
+<button id="retry" class="plain" hidden>重新检查</button><button id="logout" class="plain" hidden>退出当前账号</button>
+</article><small id="hint">保持电脑连接当前热点，或让两台设备使用同一个 Wi-Fi。</small></main>
+<script>
+const el=id=>document.getElementById(id)
+const test=location.pathname!=='/checkin', code=(new URLSearchParams(location.search).get('code')||'').trim()
+let token='',busy=false,selected=null
+function say(text,bad=false){el('message').textContent=text;el('message').className='notice'+(bad?' error':'')}
+function show(id,state){el(id).toggleAttribute('hidden',!state)}
+async function request(path,body){
+ const headers={};if(body)headers['Content-Type']='application/json';if(token)headers.Authorization='Bearer '+token
+ const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),11000)
+ try{const response=await fetch('/api/'+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,signal:ctrl.signal});const j=await response.json();if(!response.ok||j.code!==200){if(j.code===401||response.status===401)token='';throw new Error(j.msg||'操作未完成，请重试')}return j.data}finally{clearTimeout(timer)}
+}
+async function run(task){if(busy)return;busy=true;document.querySelectorAll('button').forEach(b=>b.disabled=true);show('retry',false);say('')
+ try{await task()}catch(e){say(e.name==='AbortError'||e.name==='TypeError'?'连接中断，请确认电脑仍在当前网络，再重新检查。':e.message,true);if(!token&&!test){show('login',!!code);show('details',false);show('logout',false)}show('retry',true)}finally{busy=false;document.querySelectorAll('button').forEach(b=>b.disabled=false)}}
+async function check(){
+ const response=await fetch('/phone-ping',{cache:'no-store',headers:test?{'X-Phone-Test':'1'}:{}});const result=await response.json()
+ if(!result.ok){el('title').textContent='电脑已连接';throw Error('签到后台暂时不可用，请检查电脑上的后端服务。')}
+ el('clock').textContent='服务器时间 '+result.time
+ if(test){document.querySelector('article').classList.add('connected');el('title').textContent='连接成功';say('设备已连通，签到服务可用。\n本次测试没有提交签到。');el('hint').textContent='正式签到时，请扫描对应座位的二维码。';show('retry',true);return}
+ if(!code){el('title').textContent='请重新扫码';say('没有读到桌贴编号，请扫描座位二维码。',true);return}
+ el('hint').textContent='仅在可信的个人热点下使用课程演示账号。关闭此页后需重新登录。'
+ if(!token){el('title').textContent='登录后核对座位';show('login',true);say('已读取桌贴。登录后请核对预约，确认后才会签到。');return}
+ show('login',false);show('logout',true);show('details',false);show('confirm',false);selected=null
+ const rows=await request('reservations/my');const matches=rows.filter(r=>r.qrToken&&r.qrToken.toLowerCase()===code.toLowerCase()&&['TEMP_LEAVE','PENDING_CHECKIN','IN_USE'].includes(r.status)).sort((a,b)=>(a.reserveDate+a.startTime).localeCompare(b.reserveDate+b.startTime))
+ selected=matches[0];if(!selected){el('title').textContent='未找到对应预约';say('请确认扫描的座位和预约一致，并使用预约时的学生账号。',true);show('retry',true);return}
+ const r=selected;el('title').textContent='核对预约';el('seat').textContent=r.roomName+' · '+r.seatNo+' 座';el('period').textContent=r.reserveDate+'　'+r.startTime.slice(0,5)+'–'+r.endTime.slice(0,5);show('details',true)
+ if(r.status==='IN_USE'){receipt(r,'已在座',true);return}
+ const leave=r.status==='TEMP_LEAVE';el('confirm').textContent=leave?'确认返座':'确认签到';say(leave?'当前为暂离状态，请确认已回到座位。':'请在预约开场前后 10 分钟内确认签到。');show('confirm',true)
+}
+el('login').onsubmit=e=>{e.preventDefault();run(async()=>{const data=await request('auth/login',{studentNo:el('student').value.trim(),password:el('password').value});el('password').value='';if(!data.token||data.user?.role!=='STUDENT')throw Error('请使用学生账号');token=data.token;await check()})}
+function receipt(r,title,existing=false){
+  const end=String(r.endTime||'').slice(0,5)
+  document.body.classList.add('complete')
+  document.title=title+' · '+r.seatNo+' 座'
+  el('title').textContent=title
+  el('seat').textContent=r.roomName
+  el('seat-number').textContent=r.seatNo+' 座'
+  el('period').textContent=r.reserveDate+'　'+String(r.startTime).slice(0,5)+'–'+end
+  el('ends').textContent=end
+  for(const id of ['confirm','clock','login','retry'])show(id,false)
+  for(const id of ['details','mark','seat-number','end','logout'])show(id,true)
+  el('logout').textContent='完成并退出登录'
+  el('hint').textContent='可以关闭此页。提前离开时，请在预约记录中签退。'
+  say(existing?'座位正在使用中，无需重复签到。':'座位已更新为使用中，祝自习顺利。')
+  el('title').focus({preventScroll:true});window.scrollTo(0,0)
+  if(!existing && !matchMedia('(prefers-reduced-motion: reduce)').matches){try{navigator.vibrate?.(60)}catch{}}
+}
+el('confirm').onclick=()=>run(async()=>{
+  if(!selected||!token)return
+  const r=selected, back=r.status==='TEMP_LEAVE'
+  show('confirm',false);say(back?'正在确认返座…':'正在确认签到…')
+  const data=await request('reservations/checkin-by-qr',{qrToken:code})
+  if(data?.status!=='IN_USE'||!r.id||String(data.id)!==String(r.id))throw Error('预约状态有变化，请重新检查后再操作。')
+  receipt({...r,...data,roomName:data.roomName||r.roomName,seatNo:data.seatNo||r.seatNo},back?'返座成功':'签到成功')
+})
+el('retry').onclick=()=>run(check);el('logout').onclick=()=>location.reload();run(check)
+</script></body></html>

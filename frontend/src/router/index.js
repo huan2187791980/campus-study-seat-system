@@ -1,20 +1,23 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { isAdmin, isLoggedIn } from '../stores/auth'
 
-import LoginView from '../views/LoginView.vue'
-import WorkspaceView from '../views/WorkspaceView.vue'
-import SmartBookView from '../views/SmartBookView.vue'
-import MyCenterView from '../views/MyCenterView.vue'
-import MobileCheckinView from '../views/MobileCheckinView.vue'
-import AdminView from '../views/AdminView.vue'
+const LoginView = () => import('../views/LoginView.vue')
+const WorkspaceView = () => import('../views/WorkspaceView.vue')
+const SmartSearchView = () => import('../views/SmartSearchView.vue')
+const MyCenterView = () => import('../views/MyCenterView.vue')
+const MobileCheckinView = () => import('../views/MobileCheckinView.vue')
+const AdminView = () => import('../views/AdminView.vue')
+const BigScreenView = () => import('../views/BigScreenView.vue')
 
 const routes = [
   { path: '/login', name: 'login', component: LoginView, meta: { public: true } },
   { path: '/', name: 'workspace', component: WorkspaceView },
-  { path: '/smart-book', name: 'smartBook', component: SmartBookView },
+  { path: '/smart', name: 'smartSearch', component: SmartSearchView },
+  { path: '/smart-book', redirect: '/smart' },
   { path: '/my', name: 'myCenter', component: MyCenterView },
   { path: '/checkin', name: 'checkin', component: MobileCheckinView },
-  { path: '/admin', name: 'admin', component: AdminView, meta: { adminOnly: true } }
+  { path: '/admin', name: 'admin', component: AdminView, meta: { adminOnly: true } },
+  { path: '/screen', name: 'bigScreen', component: BigScreenView, meta: { adminOnly: true, fullscreen: true } }
 ]
 
 const router = createRouter({
